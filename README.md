@@ -162,8 +162,14 @@ it only has to hold during the handshake.  The urgent post-quantum work is
 hybrid key exchange (`X25519MLKEM768`), which is a TLS server setting, not a
 property of any certificate this tool emits.
 
-Genuine post-quantum certificates mean ML-DSA, which requires OpenSSL 3.5 or
-newer and is not yet trusted by any browser.  Not currently supported.
+Genuine post-quantum certificates mean ML-DSA (FIPS 204), carried in X.509
+as [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) specifies.
+`--key-alg ml-dsa-44|ml-dsa-65|ml-dsa-87` generates them, for testing
+post-quantum TLS stacks under a private root.  They work with TLS 1.3 only,
+and as of late 2026 are accepted by OpenSSL 3.5+, Go 1.27+, rustls with
+aws-lc-rs, and Chrome 150+ for private roots; not by Safari or by Firefox
+outside Nightly.  Browsers' route for *public* post-quantum authentication
+is Merkle Tree Certificates, not ML-DSA in X.509.
 
 ## Command Line Interface
 
@@ -229,6 +235,9 @@ Options:
           - ecdsa-p384: NIST P-384, signed with SHA-384
           - ed25519:    Edwards-curve DSA, no separate digest
           - rsa:        RSA at --rsa-bits, signed with SHA-256
+          - ml-dsa-44:  ML-DSA-44, post-quantum; TLS 1.3 only, not yet in browsers by default
+          - ml-dsa-65:  ML-DSA-65, post-quantum; TLS 1.3 only, not yet in browsers by default
+          - ml-dsa-87:  ML-DSA-87, post-quantum; TLS 1.3 only, not yet in browsers by default
 
       --rsa-bits <RSA_BITS>
           RSA key size in bits: 2048, 3072 or 4096 [default: 2048]

@@ -3204,7 +3204,10 @@ fn test_key_identifiers_use_rfc7093_method_1() {
     // linters and people recompute the identifier; it is also what Go's
     // crypto/x509 derives since Go 1.25.
     const KEY_ID_LEN: usize = 20;
-    for alg in ALL_KEY_ALGS {
+    for alg in ALL_KEY_ALGS
+        .iter()
+        .chain(ML_DSA_ALGS.iter().map(|(alg, _)| alg))
+    {
         let dir = generate_ok(&["--key-alg", alg]);
         let root_der = cert_der(&dir.path().join("ca-cert.pem"));
         let leaf_der = cert_der(&dir.path().join("server-cert.pem"));
@@ -3553,5 +3556,96 @@ fn test_client_auth_flag() {
             .unwrap_or_else(|e| panic!("{alg}: still a valid server certificate: {e:?}"));
         rustls_handshake_with(dir.path(), "localhost", &[&rustls::version::TLS13], true)
             .unwrap_or_else(|e| panic!("{alg}: mutual TLS handshake failed: {e}"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ML-DSA (FIPS 204) certificates, RFC 9881
+// ---------------------------------------------------------------------------
+
+/// ML-DSA parameter sets, with their RFC 9881 algorithm identifiers
+const ML_DSA_ALGS: [(&str, &str); 3] = [
+    ("ml-dsa-44", "2.16.840.1.101.3.4.3.17"),
+    ("ml-dsa-65", "2.16.840.1.101.3.4.3.18"),
+    ("ml-dsa-87", "2.16.840.1.101.3.4.3.19"),
+];
+
+/// Whether the openssl CLI understands ML-DSA (OpenSSL 3.5 and newer)
+fn openssl_has_ml_dsa() -> bool {
+    Command::new(openssl_bin())
+        .args(["list", "-signature-algorithms"])
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("ML-DSA"))
+}
+
+#[test]
+fn test_ml_dsa_certificates() {
+    for (alg, oid) in ML_DSA_ALGS {
+        let (temp_dir, output) = run_cert_generator(&["--key-alg", alg]);
+        assert!(
+            output.status.success(),
+            "{alg} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let dir = temp_dir.path();
+
+        // RFC 9881: the same OID names key and signature, with parameters
+        // absent in both
+        for cert in ["ca-cert.pem", "server-cert.pem"] {
+            let der = cert_der(&dir.join(cert));
+            let (_, parsed) = x509_parser::parse_x509_certificate(&der).unwrap();
+            assert_eq!(parsed.signature_algorithm.algorithm.to_id_string(), oid);
+            assert!(parsed.signature_algorithm.parameters.is_none());
+            let spki = &parsed.public_key().algorithm;
+            assert_eq!(spki.algorithm.to_id_string(), oid, "{alg} {cert} key OID");
+            assert!(spki.parameters.is_none(), "{alg} {cert} key parameters");
+        }
+
+        // A signature-only key: digitalSignature, never keyEncipherment
+        let text = get_cert_text(&dir.join("server-cert.pem"));
+        assert_eq!(extension_value(&text, "Key Usage"), "Digital Signature");
+
+        for name in ["localhost", "127.0.0.1", "::1"] {
+            webpki_verify(dir, name)
+                .unwrap_or_else(|e| panic!("webpki rejected {alg} for {name}: {e:?}"));
+        }
+        // ML-DSA is defined for TLS 1.3 only (draft-ietf-tls-mldsa)
+        rustls_handshake(dir, "localhost", &[&rustls::version::TLS13])
+            .unwrap_or_else(|e| panic!("{alg} TLS 1.3 handshake failed: {e}"));
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(&alg.to_uppercase()),
+            "summary should name {alg}, got: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn test_ml_dsa_openssl_cli_when_supported() {
+    if !openssl_has_ml_dsa() {
+        eprintln!("skipping: this openssl predates ML-DSA (3.5)");
+        return;
+    }
+    for (alg, _) in ML_DSA_ALGS {
+        let dir = generate_ok(&["--key-alg", alg]);
+        let output = Command::new(openssl_bin())
+            .args([
+                "verify",
+                "-x509_strict",
+                "-purpose",
+                "sslserver",
+                "-CAfile",
+                dir.path().join("ca-cert.pem").to_str().unwrap(),
+                dir.path().join("server-cert.pem").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "openssl rejected the {alg} chain: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(get_key_text(&dir.path().join("server-key.pem")).contains("ML-DSA"));
     }
 }

@@ -20,7 +20,8 @@ use rustls_pki_types::PrivatePkcs8KeyDer;
 /// ECDSA P-256/P-384 only.  RSA remains available for older peers and for
 /// compliance regimes that still mandate it; note that no RSA key size offers
 /// any resistance to a quantum adversary, so a larger modulus is not a
-/// post-quantum hedge.
+/// post-quantum hedge.  ML-DSA (FIPS 204, in certificates per RFC 9881) is
+/// for testing post-quantum TLS 1.3 stacks with private roots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum KeyAlg {
     /// NIST P-256, signed with SHA-256
@@ -31,6 +32,15 @@ pub(crate) enum KeyAlg {
     Ed25519,
     /// RSA at --rsa-bits, signed with SHA-256
     Rsa,
+    /// ML-DSA-44, post-quantum; TLS 1.3 only, not yet in browsers by default
+    #[value(name = "ml-dsa-44")]
+    MlDsa44,
+    /// ML-DSA-65, post-quantum; TLS 1.3 only, not yet in browsers by default
+    #[value(name = "ml-dsa-65")]
+    MlDsa65,
+    /// ML-DSA-87, post-quantum; TLS 1.3 only, not yet in browsers by default
+    #[value(name = "ml-dsa-87")]
+    MlDsa87,
 }
 
 /// Fully resolved key settings
@@ -47,6 +57,9 @@ impl KeyConfig {
             KeyAlg::EcdsaP384 => String::from("ECDSA P-384"),
             KeyAlg::Ed25519 => String::from("Ed25519"),
             KeyAlg::Rsa => format!("RSA {} bit", self.rsa_bits),
+            KeyAlg::MlDsa44 => String::from("ML-DSA-44"),
+            KeyAlg::MlDsa65 => String::from("ML-DSA-65"),
+            KeyAlg::MlDsa87 => String::from("ML-DSA-87"),
         }
     }
 }
@@ -104,13 +117,16 @@ pub(crate) fn resolve_key_config(
 /// The signature algorithm a key of this type signs certificates with.
 ///
 /// Each ECDSA curve is paired with the hash of matching strength, as CA/Browser
-/// Forum BR 7.1.3.2 requires; `EdDSA` hashes internally.
+/// Forum BR 7.1.3.2 requires; `EdDSA` and ML-DSA hash internally.
 pub(crate) fn signature_algorithm(cfg: &KeyConfig) -> &'static SignatureAlgorithm {
     match cfg.alg {
         KeyAlg::EcdsaP256 => &rcgen::PKCS_ECDSA_P256_SHA256,
         KeyAlg::EcdsaP384 => &rcgen::PKCS_ECDSA_P384_SHA384,
         KeyAlg::Ed25519 => &rcgen::PKCS_ED25519,
         KeyAlg::Rsa => &rcgen::PKCS_RSA_SHA256,
+        KeyAlg::MlDsa44 => &rcgen::PKCS_ML_DSA_44,
+        KeyAlg::MlDsa65 => &rcgen::PKCS_ML_DSA_65,
+        KeyAlg::MlDsa87 => &rcgen::PKCS_ML_DSA_87,
     }
 }
 
@@ -119,7 +135,11 @@ pub(crate) fn generate_private_key(cfg: &KeyConfig) -> Result<KeyPair, rcgen::Er
     match cfg.alg {
         KeyAlg::Rsa => KeyPair::generate_rsa_for(signature_algorithm(cfg), rsa_key_size(cfg)?),
         KeyAlg::Ed25519 => generate_ed25519_key(),
-        KeyAlg::EcdsaP256 | KeyAlg::EcdsaP384 => KeyPair::generate_for(signature_algorithm(cfg)),
+        KeyAlg::EcdsaP256
+        | KeyAlg::EcdsaP384
+        | KeyAlg::MlDsa44
+        | KeyAlg::MlDsa65
+        | KeyAlg::MlDsa87 => KeyPair::generate_for(signature_algorithm(cfg)),
     }
 }
 
