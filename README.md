@@ -67,7 +67,7 @@ wrote 4 files to .:
 
   key algorithm  ECDSA P-256
   server names   DNS:localhost, IP:127.0.0.1, IP:::1
-  server cert    expires 2027-06-21 02:24:32 UTC
+  server cert    expires 2027-03-13 02:24:32 UTC
   root CA        expires 2036-12-01 02:24:32 UTC
 ```
 
@@ -170,7 +170,7 @@ care.
 | Identity location | Subject alternative name | [RFC 9525](https://www.rfc-editor.org/info/rfc9525/) (2023) removed the common name from hostname matching. The common name is retained for readability and copied into the SAN; it is omitted when it would not fit (64 characters), or when the server has no DNS name and the root is name-constrained, since OpenSSL would check an address there against the DNS constraints. |
 | Server subject | `CN=` the first name only | The CA/Browser Forum leaf profile (BR 7.1.2.7.2) for domain-validated certificates.  `--srv-*` options add organization and locality fields if you want them. |
 | Root subject | `C=US, O=self-signed-cert, CN=self-signed-cert local CA` | BR 7.1.2.10.2 requires country, organization and common name on a CA, and a recognizable name makes the root easy to find, and remove, in a trust store. |
-| Server cert validity | 199 days | The CA/Browser Forum maximum for publicly trusted certificates issued from 2026-03-15 ([BR 6.3.2](https://github.com/cabforum/servercert/blob/main/docs/BR.md), ballot SC-081), so the certificate behaves like a real one.  No client enforces that schedule on a private root, but Apple rejects privately rooted server certificates beyond 825 days. |
+| Server cert validity | 99 days | Matches the CA/Browser Forum maximum for publicly trusted certificates issued from 2027-03-15 (100 days hard cap, 99 recommended under [BR 6.3.2](https://github.com/cabforum/servercert/blob/main/docs/BR.md), ballot SC-081; dropping further to 46/47 days on 2029-03-15), so the certificate behaves like a real one.  No client enforces that schedule on a private root, but Apple rejects privately rooted server certificates beyond 825 days. |
 | Root CA validity | 3650 days | The CA must outlive the certificates it signs. |
 | `notBefore` | one hour in the past | Tolerates a client whose clock trails the generating host. |
 | Serial numbers | 128 random bits | RFC 5280 requires a positive integer; CA/Browser Forum baseline requirement 7.1 requires at least 64 bits of CSPRNG output. |
@@ -307,7 +307,7 @@ Options:
           Server cert: organization
 
       --srv-expire <SRV_EXPIRE>
-          Server cert: days until expiration [default: 199]
+          Server cert: days until expiration [default: 99]
           
           The default is the CA/Browser Forum's limit for publicly trusted certificates.  Apple platforms reject privately-rooted server certificates valid for more than 825 days.
 

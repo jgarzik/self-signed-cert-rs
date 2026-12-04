@@ -21,9 +21,10 @@ use std::path::PathBuf;
 pub(crate) const MAX_LEAF_DAYS: u32 = 825;
 
 /// Default server certificate validity: the CA/Browser Forum maximum for
-/// publicly trusted certificates issued from 2026-03-15 is 200 days, and
-/// BR 6.3.2 says not to exceed 199 (ballot SC-081).
-const DEFAULT_SERVER_DAYS: u32 = 199;
+/// publicly trusted certificates drops to 100 days from 2027-03-15, and
+/// BR 6.3.2 says not to exceed 99 (ballot SC-081; dropping further to 46/47
+/// days from 2029-03-15).
+const DEFAULT_SERVER_DAYS: u32 = 99;
 
 /// Default root CA validity: ten years, inside the 2922..=9132-day window
 /// CA/Browser Forum BR 7.1.2.1.1 sets for root certificates.
@@ -134,7 +135,7 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) srv_org: Option<String>,
 
-    /// Server cert: days until expiration [default: 199]
+    /// Server cert: days until expiration [default: 99]
     ///
     /// The default is the CA/Browser Forum's limit for publicly trusted
     /// certificates.  Apple platforms reject privately-rooted server

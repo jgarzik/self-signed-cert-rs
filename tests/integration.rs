@@ -1194,17 +1194,14 @@ fn test_default_validity_days() {
     let leaf = temp_dir.path().join("server-cert.pem");
     let ca = temp_dir.path().join("ca-cert.pem");
 
-    // Leaf: 199 days -- within the CA/Browser Forum's 200-day maximum for
-    // publicly trusted certificates issued from 2026-03-15 (BR 6.3.2,
+    // Leaf: 99 days -- within the CA/Browser Forum's 100-day maximum for
+    // publicly trusted certificates issued from 2027-03-15 (BR 6.3.2,
     // ballot SC-081), and far under Apple's 825-day ceiling for
     // privately-rooted ones.
+    assert!(valid_in_days(&leaf, 98), "Leaf should be valid at 98 days");
     assert!(
-        valid_in_days(&leaf, 198),
-        "Leaf should be valid at 198 days"
-    );
-    assert!(
-        !valid_in_days(&leaf, 199),
-        "Leaf should have expired by 199 days from now"
+        !valid_in_days(&leaf, 99),
+        "Leaf should have expired by 99 days from now"
     );
 
     // CA: 10 years
@@ -2889,7 +2886,7 @@ fn validity_seconds(path: &std::path::Path) -> i64 {
 #[test]
 fn test_validity_period_is_exactly_requested_days() {
     for (args, ca_days, leaf_days) in [
-        (&[][..], 3650, 199),
+        (&[][..], 3650, 99),
         (&["--srv-expire", "30", "--ca-expire", "60"][..], 60, 30),
     ] {
         let dir = generate_ok(args);
