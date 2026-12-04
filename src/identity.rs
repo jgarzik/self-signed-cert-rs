@@ -198,7 +198,13 @@ pub(crate) struct Identity {
 /// With nothing specified, cover every way a test client reaches a local
 /// server: by name, over IPv4, and over IPv6.
 pub(crate) fn resolve_identity(requested: &[String], common_name: Option<&str>) -> Identity {
-    let mut sans: Vec<SanEntry> = requested.iter().map(|s| SanEntry::parse(s)).collect();
+    let mut sans: Vec<SanEntry> = Vec::with_capacity(requested.len());
+    for raw in requested {
+        let entry = SanEntry::parse(raw);
+        if !sans.iter().any(|existing| existing.same_name(&entry)) {
+            sans.push(entry);
+        }
+    }
 
     if sans.is_empty() && common_name.is_none() {
         return Identity {

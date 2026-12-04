@@ -3734,3 +3734,47 @@ fn test_zip_exists_error_does_not_suggest_out_dir() {
         "-o does not move an --out-zip archive, got: {stderr}"
     );
 }
+
+#[test]
+fn test_duplicate_sans_deduplicated() {
+    let dir = generate_ok(&[
+        "--san",
+        "Foo.Test",
+        "--san",
+        "foo.test",
+        "--san",
+        "127.0.0.1",
+        "--san",
+        "127.0.0.1",
+        "--san",
+        "::1",
+        "--san",
+        "::0001",
+    ]);
+    let text = get_cert_text(&dir.path().join("server-cert.pem"));
+    let sans = extension_value(&text, "Subject Alternative Name");
+    assert_eq!(
+        sans, "DNS:Foo.Test, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1",
+        "repeated SANs should be deduplicated case-insensitively and by IP value"
+    );
+    assert_eq!(
+        root_name_constraints(dir.path()),
+        Some((
+            strings(&[
+                "DNS:Foo.Test",
+                "IP:127.0.0.1/255.255.255.255",
+                "IP:::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            ]),
+            Vec::new()
+        ))
+    );
+}
+
+#[test]
+fn test_name_constraints_deduplicate_dns_case_insensitively() {
+    let dir = generate_ok(&["--san", "*.App.Test", "--san", "app.test"]);
+    assert_eq!(
+        root_name_constraints(dir.path()),
+        Some((strings(&["DNS:App.Test"]), strings(&[ALL_V4, ALL_V6])))
+    );
+}

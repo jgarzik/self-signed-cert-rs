@@ -155,6 +155,17 @@ fn subject_alt_names(sans: &[SanEntry]) -> Result<Vec<SanType>, rcgen::Error> {
         .collect()
 }
 
+/// Whether two name-constraint subtrees represent the same restriction.
+///
+/// DNS names compare without regard to ASCII case (RFC 4343), whereas
+/// `GeneralSubtree`'s `PartialEq` compares them byte-for-byte.
+fn same_subtree(a: &GeneralSubtree, b: &GeneralSubtree) -> bool {
+    match (a, b) {
+        (GeneralSubtree::DnsName(x), GeneralSubtree::DnsName(y)) => x.eq_ignore_ascii_case(y),
+        _ => a == b,
+    }
+}
+
 /// Name constraints confining the root to exactly `names`.
 ///
 /// RFC 5280 4.2.1.10: a dNSName subtree permits the name and every name
@@ -180,7 +191,10 @@ fn name_constraints(names: &[SanEntry]) -> NameConstraints {
                 GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(*ip, prefix))
             }
         };
-        if !permitted.contains(&subtree) {
+        if !permitted
+            .iter()
+            .any(|existing| same_subtree(existing, &subtree))
+        {
             permitted.push(subtree);
         }
     }
