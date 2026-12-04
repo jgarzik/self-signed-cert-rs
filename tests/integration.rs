@@ -941,6 +941,20 @@ fn test_zip_permissions() {
         };
         assert_eq!(mode, expected, "Wrong unix mode on zip entry {name}");
     }
+
+    // Extractors such as Info-ZIP unzip honour the mode only in an entry
+    // marked as made on Unix, whatever host built the archive
+    let file = std::fs::File::open(&zip_path).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).unwrap();
+        assert_eq!(
+            entry.system(),
+            zip::System::Unix,
+            "zip entry {:?} must be marked as made on Unix",
+            entry.name()
+        );
+    }
 }
 
 #[test]

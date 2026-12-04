@@ -60,14 +60,15 @@ pub(crate) fn write_outputs_zip(
     let file = create_file(&path, archive_mode, force)?;
     let mut zip = zip::ZipWriter::new(file);
 
+    // Entries are marked as made on Unix on every host: extractors honour
+    // the permission bits only in such entries, and the zip crate would
+    // otherwise mark an archive built on Windows as made on DOS.
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .compression_level(Some(ZIP_COMPRESSION_LEVEL))
+        .system(zip::System::Unix)
         .unix_permissions(MODE_NORMAL);
-    let options_key = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .compression_level(Some(ZIP_COMPRESSION_LEVEL))
-        .unix_permissions(MODE_KEY);
+    let options_key = options.unix_permissions(MODE_KEY);
 
     for output in outputs {
         // Archive entries are bare file names: --out-dir does not leak in as a
