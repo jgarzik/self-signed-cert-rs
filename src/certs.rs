@@ -25,6 +25,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// the generating host still accepts a freshly minted certificate.
 pub(crate) const CLOCK_SKEW_SECS: i64 = 3600;
 
+/// Seconds in one day of a validity period (BR 1.6: "86,400 seconds")
+const SECS_PER_DAY: i64 = 86_400;
+
+/// Random bits in a serial number.  CA/Browser Forum BR 7.1 requires at least
+/// 64 bits of CSPRNG output; 128 leaves the encoding (at most 17 octets with
+/// the sign byte) inside RFC 5280's 20-octet limit.
+const SERIAL_BITS: i32 = 128;
+
+/// Root CA pathLenConstraint: the root signs end-entity certificates only,
+/// so no intermediate it might sign is ever valid.
+const CA_PATH_LEN: u32 = 0;
+
 /// Seconds since the Unix epoch
 pub(crate) fn unix_now() -> i64 {
     let now = SystemTime::now()
@@ -50,7 +62,7 @@ pub(crate) fn unix_now() -> i64 {
 pub(crate) fn validity_window(base: i64, days: u32) -> Result<(Asn1Time, Asn1Time), ErrorStack> {
     let start = base - CLOCK_SKEW_SECS;
     let not_before = Asn1Time::from_unix(start)?;
-    let not_after = Asn1Time::from_unix(start + i64::from(days) * 86_400 - 1)?;
+    let not_after = Asn1Time::from_unix(start + i64::from(days) * SECS_PER_DAY - 1)?;
     Ok((not_before, not_after))
 }
 
@@ -60,7 +72,7 @@ pub(crate) fn validity_window(base: i64, days: u32) -> Result<(Asn1Time, Asn1Tim
 /// requirement 7.1 requires at least 64 bits of CSPRNG output.
 pub(crate) fn random_serial() -> Result<Asn1Integer, ErrorStack> {
     let mut serial = BigNum::new()?;
-    serial.rand(128, MsbOption::MAYBE_ZERO, false)?;
+    serial.rand(SERIAL_BITS, MsbOption::MAYBE_ZERO, false)?;
     serial.to_asn1_integer()
 }
 
@@ -147,7 +159,7 @@ pub(crate) fn create_root_ca_certificate(
         openssl::x509::extension::BasicConstraints::new()
             .critical()
             .ca()
-            .pathlen(0)
+            .pathlen(CA_PATH_LEN)
             .build()?,
     )?;
 

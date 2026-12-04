@@ -8,6 +8,12 @@
 use std::process::Command;
 use tempfile::TempDir;
 
+/// Seconds per day, as `openssl x509 -checkend` takes them
+const SECS_PER_DAY: u64 = 86_400;
+
+/// Seconds per day, for arithmetic on certificate timestamps
+const SECS_PER_DAY_I64: i64 = 86_400;
+
 /// Path to the openssl CLI used for validation.
 ///
 /// Overridable via `OPENSSL_BIN` because the binary on `PATH` is not always a
@@ -176,7 +182,7 @@ fn valid_in_days(cert_path: &std::path::Path, days: u64) -> bool {
             cert_path.to_str().unwrap(),
             "-noout",
             "-checkend",
-            &(days * 86400).to_string(),
+            &(days * SECS_PER_DAY).to_string(),
         ])
         .output()
         .expect("Failed to run openssl x509 -checkend")
@@ -2848,12 +2854,12 @@ fn test_validity_period_is_exactly_requested_days() {
         let dir = generate_ok(args);
         assert_eq!(
             validity_seconds(&dir.path().join("ca-cert.pem")),
-            ca_days * 86_400,
+            ca_days * SECS_PER_DAY_I64,
             "root CA validity with {args:?} should be exactly {ca_days} days"
         );
         assert_eq!(
             validity_seconds(&dir.path().join("server-cert.pem")),
-            leaf_days * 86_400,
+            leaf_days * SECS_PER_DAY_I64,
             "server cert validity with {args:?} should be exactly {leaf_days} days"
         );
     }
@@ -2864,10 +2870,12 @@ fn test_825_days_fits_apple_limit() {
     // Apple trustd (Security-61901.80.25, SecPolicyServer.c,
     // check_other_trust_ssl_validity_maximums) rejects a privately-rooted
     // leaf when notAfter - notBefore > 825 days + 3600 s.
-    let dir = generate_ok(&["--srv-expire", "825"]);
+    const APPLE_MAX_DAYS: i64 = 825;
+    const APPLE_SLIP_SECS: i64 = 3600;
+    let dir = generate_ok(&["--srv-expire", &APPLE_MAX_DAYS.to_string()]);
     let span = validity_seconds(&dir.path().join("server-cert.pem")) - 1;
     assert!(
-        span <= 825 * 86_400 + 3600,
+        span <= APPLE_MAX_DAYS * SECS_PER_DAY_I64 + APPLE_SLIP_SECS,
         "notAfter - notBefore = {span}s exceeds Apple's limit"
     );
 }

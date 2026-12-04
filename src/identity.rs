@@ -9,7 +9,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::cli::UB_COMMON_NAME;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// One subject alternative name, already classified
 pub(crate) enum SanEntry {
@@ -56,8 +56,8 @@ pub(crate) fn resolve_identity(requested: &[String], common_name: Option<&str>) 
             common_name: Some(String::from("localhost")),
             sans: vec![
                 SanEntry::Dns(String::from("localhost")),
-                SanEntry::Ip(IpAddr::from([127, 0, 0, 1])),
-                SanEntry::Ip(IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1])),
+                SanEntry::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                SanEntry::Ip(IpAddr::V6(Ipv6Addr::LOCALHOST)),
             ],
         };
     }

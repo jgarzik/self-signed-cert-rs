@@ -58,14 +58,19 @@ impl KeyConfig {
 /// Default RSA modulus size when `--key-alg rsa` is selected without `--rsa-bits`
 pub(crate) const DEFAULT_RSA_BITS: u32 = 2048;
 
+/// RSA modulus sizes offered.  2048 is the CA/Browser Forum minimum
+/// (BR 6.1.5); larger sizes buy classical margin, never quantum resistance.
+const RSA_KEY_SIZES: [u32; 3] = [2048, 3072, 4096];
+
 /// Parse and validate RSA key size
 pub(crate) fn parse_rsa_bits(s: &str) -> Result<u32, String> {
     let bits: u32 = s
         .parse()
         .map_err(|_| format!("'{s}' is not a valid number"))?;
-    match bits {
-        2048 | 3072 | 4096 => Ok(bits),
-        _ => Err(String::from("RSA bits must be 2048, 3072, or 4096")),
+    if RSA_KEY_SIZES.contains(&bits) {
+        Ok(bits)
+    } else {
+        Err(String::from("RSA bits must be 2048, 3072, or 4096"))
     }
 }
 

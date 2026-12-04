@@ -22,6 +22,9 @@ use std::os::unix::fs::OpenOptionsExt;
 pub(crate) const MODE_NORMAL: u32 = 0o444;
 pub(crate) const MODE_KEY: u32 = 0o400;
 
+/// Deflate level for archive entries: the smallest output, and PEM is tiny
+const ZIP_COMPRESSION_LEVEL: i64 = 9;
+
 pub(crate) struct FileOutput {
     /// Full path the file is written to on disk
     pub(crate) path: PathBuf,
@@ -59,11 +62,11 @@ pub(crate) fn write_outputs_zip(
 
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
-        .compression_level(Some(9))
+        .compression_level(Some(ZIP_COMPRESSION_LEVEL))
         .unix_permissions(MODE_NORMAL);
     let options_key = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
-        .compression_level(Some(9))
+        .compression_level(Some(ZIP_COMPRESSION_LEVEL))
         .unix_permissions(MODE_KEY);
 
     for output in outputs {

@@ -20,6 +20,15 @@ use std::path::PathBuf;
 /// root.  Warn rather than fail: the tool is used for more than browser tests.
 pub(crate) const MAX_LEAF_DAYS: u32 = 825;
 
+/// Default server certificate validity: the CA/Browser Forum maximum for
+/// publicly trusted certificates issued from 2026-03-15 is 200 days, and
+/// BR 6.3.2 says not to exceed 199 (ballot SC-081).
+const DEFAULT_SERVER_DAYS: u32 = 199;
+
+/// Default root CA validity: ten years, inside the 2922..=9132-day window
+/// CA/Browser Forum BR 7.1.2.1.1 sets for root certificates.
+const DEFAULT_CA_DAYS: u32 = 3650;
+
 #[derive(Parser, Debug)]
 #[command(author, version, about)]
 pub(crate) struct Args {
@@ -115,7 +124,7 @@ pub(crate) struct Args {
     /// The default is the CA/Browser Forum's limit for publicly trusted
     /// certificates.  Apple platforms reject privately-rooted server
     /// certificates valid for more than 825 days.
-    #[arg(long, default_value_t = 199, value_parser = parse_days)]
+    #[arg(long, default_value_t = DEFAULT_SERVER_DAYS, value_parser = parse_days)]
     pub(crate) srv_expire: u32,
 
     /// CA cert: common name, at most 64 characters
@@ -140,7 +149,7 @@ pub(crate) struct Args {
     pub(crate) ca_org: Option<String>,
 
     /// CA cert: days until expiration
-    #[arg(long, default_value_t = 3650, value_parser = parse_days)]
+    #[arg(long, default_value_t = DEFAULT_CA_DAYS, value_parser = parse_days)]
     pub(crate) ca_expire: u32,
 
     /// common name: Default set for both CA and server certs.
