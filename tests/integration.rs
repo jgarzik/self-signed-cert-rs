@@ -766,7 +766,7 @@ fn read_zip(zip_path: &std::path::Path) -> Vec<(String, u32, Vec<u8>)> {
     let mut entries = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).expect("Failed to read zip entry");
-        let name = entry.name().to_string();
+        let name = entry.name().expect("zip entry name").into_owned();
         let mode = entry.unix_mode().unwrap_or(0) & 0o777;
         let mut data = Vec::new();
         entry.read_to_end(&mut data).expect("Failed to read entry");
