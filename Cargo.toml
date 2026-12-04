@@ -22,6 +22,9 @@ time = "0.3"
 zip = { version = "8", default-features = false, features = ["deflate", "time"] }
 
 [dev-dependencies]
+# rcgen again, with x509-parser, so tests can sign a rogue certificate with
+# a generated CA key and prove the CA's name constraints refuse it.
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 tempfile = "3.27"
 # Strict, independent validators for the generated certificates: webpki is
 # the path validator behind rustls, and the handshake tests drive a real

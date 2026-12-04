@@ -2814,6 +2814,7 @@ fn test_root_extension_profile() {
         (String::from("authorityKeyIdentifier"), false),
         (String::from("basicConstraints"), true),
         (String::from("keyUsage"), true),
+        (String::from("nameConstraints"), true),
         (String::from("subjectKeyIdentifier"), false),
     ];
     assert_eq!(extension_profile(&dir.path().join("ca-cert.pem")), expected);
@@ -3236,4 +3237,226 @@ fn test_country_must_be_iso_alpha2() {
             "error should name {flag} and the ISO code rule, got: {stderr}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Root CA name constraints
+// ---------------------------------------------------------------------------
+
+/// Render one name-constraint subtree as `DNS:name` or `IP:addr/mask`
+fn subtree_text(subtree: &x509_parser::extensions::GeneralSubtree<'_>) -> String {
+    use x509_parser::extensions::GeneralName;
+    const IPV4_SUBTREE_LEN: usize = 8;
+    const IPV6_SUBTREE_LEN: usize = 32;
+    match &subtree.base {
+        GeneralName::DNSName(name) => format!("DNS:{name}"),
+        GeneralName::IPAddress(bytes) if bytes.len() == IPV4_SUBTREE_LEN => {
+            let (addr, mask) = bytes.split_at(IPV4_SUBTREE_LEN / 2);
+            let addr = std::net::Ipv4Addr::from(<[u8; 4]>::try_from(addr).unwrap());
+            let mask = std::net::Ipv4Addr::from(<[u8; 4]>::try_from(mask).unwrap());
+            format!("IP:{addr}/{mask}")
+        }
+        GeneralName::IPAddress(bytes) if bytes.len() == IPV6_SUBTREE_LEN => {
+            let (addr, mask) = bytes.split_at(IPV6_SUBTREE_LEN / 2);
+            let addr = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(addr).unwrap());
+            let mask = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(mask).unwrap());
+            format!("IP:{addr}/{mask}")
+        }
+        other => panic!("unexpected name constraint subtree {other:?}"),
+    }
+}
+
+/// The root's name constraints as (permitted, excluded), or None if absent
+fn root_name_constraints(dir: &std::path::Path) -> Option<(Vec<String>, Vec<String>)> {
+    let der = cert_der(&dir.join("ca-cert.pem"));
+    let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+    cert.extensions()
+        .iter()
+        .find_map(|ext| match ext.parsed_extension() {
+            x509_parser::extensions::ParsedExtension::NameConstraints(nc) => Some(nc),
+            _ => None,
+        })
+        .map(|nc| {
+            let render = |subtrees: &Option<Vec<x509_parser::extensions::GeneralSubtree<'_>>>| {
+                subtrees
+                    .iter()
+                    .flatten()
+                    .map(subtree_text)
+                    .collect::<Vec<String>>()
+            };
+            (
+                render(&nc.permitted_subtrees),
+                render(&nc.excluded_subtrees),
+            )
+        })
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|v| String::from(*v)).collect()
+}
+
+const ALL_V4: &str = "IP:0.0.0.0/0.0.0.0";
+const ALL_V6: &str = "IP:::/::";
+
+#[test]
+fn test_root_name_constraints_default() {
+    let dir = generate_ok(&[]);
+    assert_eq!(
+        root_name_constraints(dir.path()),
+        Some((
+            strings(&[
+                "DNS:localhost",
+                "IP:127.0.0.1/255.255.255.255",
+                "IP:::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            ]),
+            Vec::new()
+        ))
+    );
+}
+
+#[test]
+fn test_root_name_constraints_dns_only_excludes_all_ips() {
+    // RFC 5280 4.2.1.10: a name type with no permitted subtree is
+    // unconstrained, so a DNS-only root must exclude every address
+    // (as BR 7.1.2.10.8 requires of a technically constrained CA).
+    let dir = generate_ok(&[
+        "--san",
+        "*.app.test",
+        "--san",
+        "app.test",
+        "--san",
+        "b.test",
+    ]);
+    assert_eq!(
+        root_name_constraints(dir.path()),
+        Some((
+            strings(&["DNS:app.test", "DNS:b.test"]),
+            strings(&[ALL_V4, ALL_V6])
+        ))
+    );
+    webpki_verify(dir.path(), "x.app.test").expect("wildcard name should verify");
+    webpki_verify(dir.path(), "b.test").expect("b.test should verify");
+}
+
+#[test]
+fn test_root_name_constraints_ip_only_excludes_all_dns() {
+    // ...and an address-only root must exclude every DNS name, which a
+    // zero-length dNSName subtree does (BR 7.1.2.10.8).
+    let dir = generate_ok(&["--san", "10.0.0.1"]);
+    assert_eq!(
+        root_name_constraints(dir.path()),
+        Some((
+            strings(&["IP:10.0.0.1/255.255.255.255"]),
+            strings(&["DNS:"])
+        ))
+    );
+    webpki_verify(dir.path(), "10.0.0.1").expect("10.0.0.1 should verify");
+    rustls_handshake(dir.path(), "10.0.0.1", &[&rustls::version::TLS13])
+        .expect("handshake to 10.0.0.1 should succeed under the constrained root");
+}
+
+/// Sign a server certificate for `san` with `dir`'s CA key, as an attacker
+/// holding a stolen copy of the key would
+fn sign_rogue_leaf(dir: &std::path::Path, san: &str) -> rcgen::Certificate {
+    let ca_key =
+        rcgen::KeyPair::from_pem(&std::fs::read_to_string(dir.join("ca-key.pem")).unwrap())
+            .expect("CA key should load");
+    let issuer = rcgen::Issuer::from_ca_cert_pem(
+        &std::fs::read_to_string(dir.join("ca-cert.pem")).unwrap(),
+        ca_key,
+    )
+    .expect("CA certificate should load");
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(vec![san.to_string()]).unwrap();
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    params.signed_by(&leaf_key, &issuer).unwrap()
+}
+
+/// webpki verdict on an arbitrary leaf under `dir`'s root
+fn webpki_verify_leaf(
+    dir: &std::path::Path,
+    leaf: &CertificateDer<'_>,
+    name: &str,
+) -> Result<(), webpki::Error> {
+    let root = cert_der(&dir.join("ca-cert.pem"));
+    let anchor = webpki::anchor_from_trusted_cert(&root)?;
+    let ee = webpki::EndEntityCert::try_from(leaf)?;
+    ee.verify_for_usage(
+        webpki::ALL_VERIFICATION_ALGS,
+        &[anchor],
+        &[],
+        UnixTime::now(),
+        webpki::KeyUsage::server_auth(),
+        None,
+        None,
+    )?;
+    ee.verify_is_valid_for_subject_name(&ServerName::try_from(name).unwrap())
+}
+
+#[test]
+fn test_name_constraints_refuse_rogue_leaf() {
+    let dir = generate_ok(&[]);
+    for name in ["evil.example", "10.9.9.9", "sub.localhost.evil.example"] {
+        let leaf = sign_rogue_leaf(dir.path(), name);
+        assert!(
+            webpki_verify_leaf(dir.path(), leaf.der(), name).is_err(),
+            "webpki must refuse a {name} certificate from a constrained root"
+        );
+
+        let rogue = dir.path().join("rogue.pem");
+        std::fs::write(&rogue, leaf.pem()).unwrap();
+        assert!(
+            !verify_cert_chain(&dir.path().join("ca-cert.pem"), &rogue),
+            "openssl verify must refuse a {name} certificate from a constrained root"
+        );
+        std::fs::remove_file(&rogue).unwrap();
+    }
+
+    // A name the root does permit still works when signed the same way
+    let leaf = sign_rogue_leaf(dir.path(), "api.localhost");
+    webpki_verify_leaf(dir.path(), leaf.der(), "api.localhost")
+        .expect("a subdomain of a permitted name is inside the constraint");
+}
+
+#[test]
+fn test_no_name_constraints_flag() {
+    let dir = generate_ok(&["--no-name-constraints"]);
+    assert_eq!(root_name_constraints(dir.path()), None);
+
+    // Non-vacuity for the test above: without constraints the same rogue
+    // certificate is accepted
+    let leaf = sign_rogue_leaf(dir.path(), "evil.example");
+    webpki_verify_leaf(dir.path(), leaf.der(), "evil.example")
+        .expect("an unconstrained root vouches for any name");
+}
+
+#[test]
+fn test_ip_only_constrained_root_omits_common_name() {
+    // With no DNS SAN, OpenSSL checks the subject CN against the root's DNS
+    // name constraints, and an address-only root excludes every DNS name, so
+    // a CN of "10.0.0.1" is an "excluded subtree violation".  The CN is
+    // cosmetic -- clients match the SAN -- so it is omitted instead.
+    let (temp_dir, output) = run_cert_generator(&["--san", "10.0.0.1"]);
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("common name"),
+        "should explain the omitted common name, got: {stderr}"
+    );
+
+    let cert = temp_dir.path().join("server-cert.pem");
+    assert_eq!(subject_attributes(&cert), attrs(&[]));
+    assert!(extension_profile(&cert).contains(&(String::from("subjectAltName"), true)));
+    assert!(verify_ip(
+        &temp_dir.path().join("ca-cert.pem"),
+        &cert,
+        "10.0.0.1"
+    ));
+
+    // Unconstrained, the common name stays
+    let dir = generate_ok(&["--san", "10.0.0.1", "--no-name-constraints"]);
+    assert_eq!(
+        subject_attributes(&dir.path().join("server-cert.pem")),
+        attrs(&[("CN", "10.0.0.1")])
+    );
 }

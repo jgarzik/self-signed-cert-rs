@@ -35,6 +35,8 @@ pub(crate) struct Subject {
 /// The root CA certificate
 pub(crate) struct CaSpec {
     pub(crate) subject: Subject,
+    /// The only names the root may vouch for, or `None` for no restriction
+    pub(crate) constrain_to: Option<Vec<SanEntry>>,
     /// Validity period, in days
     pub(crate) days: u32,
 }

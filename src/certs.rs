@@ -19,10 +19,12 @@ use crate::identity::SanEntry;
 use crate::keys::{KeyAlg, KeyConfig};
 use crate::spec::{CaSpec, ServerSpec, Subject};
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, CertificateSigningRequest, CustomExtension,
-    DistinguishedName, DnType, DnValue, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod,
-    KeyPair, KeyUsagePurpose, SanType, SerialNumber, string::PrintableString,
+    BasicConstraints, Certificate, CertificateParams, CertificateSigningRequest, CidrSubnet,
+    CustomExtension, DistinguishedName, DnType, DnValue, ExtendedKeyUsagePurpose, GeneralSubtree,
+    IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose, NameConstraints, SanType, SerialNumber,
+    string::PrintableString,
 };
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
 
@@ -45,6 +47,13 @@ const CA_PATH_LEN: u8 = 0;
 
 /// Length of a key identifier: RFC 7093 method 1 keeps the leftmost 160 bits
 const KEY_ID_LEN: usize = 20;
+
+/// Prefix lengths naming a single IPv4 / IPv6 address
+const IPV4_HOST_PREFIX: u8 = 32;
+const IPV6_HOST_PREFIX: u8 = 128;
+
+/// Prefix length covering every address of a family
+const ALL_ADDRESSES_PREFIX: u8 = 0;
 
 /// The basicConstraints extension (RFC 5280 4.2.1.9)
 const OID_BASIC_CONSTRAINTS: &[u64] = &[2, 5, 29, 19];
@@ -146,6 +155,57 @@ fn subject_alt_names(sans: &[SanEntry]) -> Result<Vec<SanType>, rcgen::Error> {
         .collect()
 }
 
+/// Name constraints confining the root to exactly `names`.
+///
+/// RFC 5280 4.2.1.10: a dNSName subtree permits the name and every name
+/// below it, so a wildcard's base domain covers the wildcard; an iPAddress
+/// subtree is an address and mask.  A name type with no permitted subtree is
+/// left unconstrained, so -- as CA/Browser Forum BR 7.1.2.10.8 requires of a
+/// technically constrained CA -- a type the server certificate does not use
+/// is excluded outright: every address (`0.0.0.0/0` and `::/0`), or every DNS
+/// name (a zero-length dNSName).
+fn name_constraints(names: &[SanEntry]) -> NameConstraints {
+    let mut permitted: Vec<GeneralSubtree> = Vec::new();
+    for entry in names {
+        let subtree = match entry {
+            SanEntry::Dns(name) => {
+                GeneralSubtree::DnsName(String::from(name.strip_prefix("*.").unwrap_or(name)))
+            }
+            SanEntry::Ip(ip) => {
+                let prefix = if ip.is_ipv4() {
+                    IPV4_HOST_PREFIX
+                } else {
+                    IPV6_HOST_PREFIX
+                };
+                GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(*ip, prefix))
+            }
+        };
+        if !permitted.contains(&subtree) {
+            permitted.push(subtree);
+        }
+    }
+
+    let mut excluded = Vec::new();
+    if !names.iter().any(|e| matches!(e, SanEntry::Dns(_))) {
+        excluded.push(GeneralSubtree::DnsName(String::new()));
+    }
+    if !names.iter().any(|e| matches!(e, SanEntry::Ip(_))) {
+        excluded.push(GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            ALL_ADDRESSES_PREFIX,
+        )));
+        excluded.push(GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            ALL_ADDRESSES_PREFIX,
+        )));
+    }
+
+    NameConstraints {
+        permitted_subtrees: permitted,
+        excluded_subtrees: excluded,
+    }
+}
+
 /// Build the root CA certificate, self-signed with `key`.
 ///
 /// Returns the parameters too: they describe the issuer when signing the
@@ -153,7 +213,11 @@ fn subject_alt_names(sans: &[SanEntry]) -> Result<Vec<SanType>, rcgen::Error> {
 ///
 /// Profile (BR 7.1.2.1): basicConstraints critical, cA TRUE, pathLen 0;
 /// keyUsage critical, keyCertSign + cRLSign; subjectKeyIdentifier; an
-/// authorityKeyIdentifier equal to it; no extendedKeyUsage.
+/// authorityKeyIdentifier equal to it; no extendedKeyUsage.  Unless turned
+/// off, critical name constraints (BR 7.1.2.10.8) limit the root to the
+/// server certificate's names -- a deliberate departure from BR, which does
+/// not expect them on a root, because a test root trusted system-wide could
+/// otherwise vouch for any site.
 pub(crate) fn create_root_ca_certificate(
     ca: &CaSpec,
     base_time: i64,
@@ -167,6 +231,7 @@ pub(crate) fn create_root_ca_certificate(
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params.key_identifier_method = KeyIdMethod::PreSpecified(key_identifier(key));
     params.use_authority_key_identifier_extension = true;
+    params.name_constraints = ca.constrain_to.as_deref().map(name_constraints);
 
     let certificate = params.self_signed(key)?;
     Ok((certificate, params))

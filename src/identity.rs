@@ -12,6 +12,7 @@ use crate::cli::UB_COMMON_NAME;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// One subject alternative name, already classified
+#[derive(Clone)]
 pub(crate) enum SanEntry {
     Dns(String),
     Ip(IpAddr),

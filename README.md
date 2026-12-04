@@ -116,8 +116,15 @@ $ sudo security add-trusted-cert -d -r trustRoot \
     -k /Library/Keychains/System.keychain ca-cert.pem
 ```
 
-Remove it again when you are done.  A CA you have trusted system-wide can
-vouch for any name, so do not leave test roots installed.
+Remove it again when you are done.
+
+By default the root is *name-constrained* to exactly the names in the server
+certificate (RFC 5280 4.2.1.10), so even if `ca-key.pem` leaks, the root
+cannot vouch for any other site: Chrome, Firefox, Apple platforms, Go,
+OpenSSL and rustls all enforce constraints on a locally trusted root.  Pass
+`--no-name-constraints` if you intend to sign other names with the CA key
+later -- and then treat that key, and the trusted root, with corresponding
+care.
 
 ## Defaults, and why
 
@@ -132,6 +139,7 @@ vouch for any name, so do not leave test roots installed.
 | Serial numbers | 128 random bits | RFC 5280 requires a positive integer; CA/Browser Forum baseline requirement 7.1 requires at least 64 bits of CSPRNG output. |
 | Leaf key usage | `digitalSignature` (+ `keyEncipherment` for RSA) | CA/Browser Forum BR 7.1.2.7.11. |
 | CA basic constraints | `CA:TRUE, pathlen:0` | This CA signs end-entity certificates only. |
+| CA name constraints | the server certificate's names | A trusted test root can vouch only for what it was made for.  A name type the server does not use is excluded entirely, as the CA/Browser Forum requires of a technically constrained CA (BR 7.1.2.10.8). |
 
 ### On RSA key size and quantum resistance
 
@@ -267,6 +275,11 @@ Options:
 
       --ca-org <CA_ORG>
           CA cert: organization [default: self-signed-cert]
+
+      --no-name-constraints
+          Do not restrict the root CA to the server certificate's names
+          
+          By default the root carries name constraints permitting exactly the names in the server certificate, so even a leaked CA key cannot vouch for anything else.  Pass this to sign other names with the CA key later.
 
       --ca-expire <CA_EXPIRE>
           CA cert: days until expiration

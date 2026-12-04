@@ -9,7 +9,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::error::AppError;
-use crate::identity::{check_san, resolve_identity};
+use crate::identity::{SanEntry, check_san, resolve_identity};
 use crate::keys::{KeyAlg, parse_rsa_bits, resolve_key_config};
 use crate::spec::{CaSpec, OutputSpec, ServerSpec, Settings, Subject};
 use clap::Parser;
@@ -149,6 +149,15 @@ pub(crate) struct Args {
     /// CA cert: organization [default: self-signed-cert]
     #[arg(long)]
     pub(crate) ca_org: Option<String>,
+
+    /// Do not restrict the root CA to the server certificate's names
+    ///
+    /// By default the root carries name constraints permitting exactly the
+    /// names in the server certificate, so even a leaked CA key cannot vouch
+    /// for anything else.  Pass this to sign other names with the CA key
+    /// later.
+    #[arg(long)]
+    pub(crate) no_name_constraints: bool,
 
     /// CA cert: days until expiration
     #[arg(long, default_value_t = DEFAULT_CA_DAYS, value_parser = parse_days)]
@@ -359,10 +368,30 @@ impl Args {
         validate_args(&self)?;
         let key = resolve_key_config(self.key_alg, self.rsa_bits).map_err(AppError::Config)?;
 
-        let identity = resolve_identity(
+        let mut identity = resolve_identity(
             &self.san,
             shared_or(self.common_name.as_ref(), self.srv_common_name.as_ref()).as_deref(),
         );
+
+        // With no DNS SAN, OpenSSL checks the subject common name against the
+        // root's DNS name constraints, and an address-only root excludes
+        // every DNS name -- so an address in the CN fails verification.  The
+        // CN is cosmetic (clients match the SAN), so drop it.
+        let constrained = !self.no_name_constraints;
+        let has_dns_name = identity
+            .sans
+            .iter()
+            .any(|entry| matches!(entry, SanEntry::Dns(_)));
+        if constrained
+            && !has_dns_name
+            && let Some(name) = identity.common_name.take()
+        {
+            eprintln!(
+                "note: subject common name {name:?} omitted; the name-constrained root \
+                 excludes DNS names, which OpenSSL would check it against, and clients \
+                 match the subject alternative name regardless"
+            );
+        }
 
         let ca = CaSpec {
             subject: Subject {
@@ -378,6 +407,7 @@ impl Args {
                         .unwrap_or_else(|| String::from(DEFAULT_CA_COMMON_NAME)),
                 ),
             },
+            constrain_to: constrained.then(|| identity.sans.clone()),
             days: self.expire.unwrap_or(self.ca_expire),
         };
 
