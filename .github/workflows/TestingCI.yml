@@ -82,6 +82,26 @@ jobs:
           tool: cargo-audit@0.23.0
       - run: cargo audit
 
+  zizmor:
+    name: zizmor (workflow security lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Fails on any finding: unpinned actions, template injection,
+      # over-broad permissions, credential persistence, known-vulnerable
+      # action versions.  Results go to the log rather than code scanning,
+      # so the job needs no write access.
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          advanced-security: false
+          annotations: true
+
   pkilint:
     name: pkilint (CA/Browser Forum + RFC 5280 profile lint)
     runs-on: ubuntu-latest
