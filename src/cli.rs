@@ -165,10 +165,10 @@ pub(crate) struct Args {
 
     /// Do not restrict the root CA to the server certificate's names
     ///
-    /// By default the root carries name constraints permitting exactly the
-    /// names in the server certificate, so even a leaked CA key cannot vouch
-    /// for anything else.  Pass this to sign other names with the CA key
-    /// later.
+    /// By default the root carries name constraints permitting only the
+    /// server certificate's DNS names (and their subdomains) and IP
+    /// addresses, so a leaked CA key cannot mint a TLS certificate for any
+    /// other site.  Pass this to sign other names with the CA key later.
     #[arg(long)]
     pub(crate) no_name_constraints: bool,
 
@@ -212,15 +212,16 @@ fn parse_days(s: &str) -> Result<u32, String> {
 }
 
 /// Upper bounds on the distinguished-name attributes this tool emits, from
-/// RFC 5280 Appendix A.  OpenSSL enforces them inside `append_entry_by_text`,
-/// but only as a raw ASN.1 error naming no flag, so check them up front.
+/// RFC 5280 Appendix A.  rcgen does not enforce them, so these checks are
+/// all that keeps an over-long value out of a certificate.
 pub(crate) const UB_COUNTRY: usize = 2;
 pub(crate) const UB_COMMON_NAME: usize = 64;
 pub(crate) const UB_ORGANIZATION_NAME: usize = 64;
 pub(crate) const UB_STATE_NAME: usize = 128;
 pub(crate) const UB_LOCALITY_NAME: usize = 128;
 
-/// Reject a distinguished-name value that OpenSSL would refuse to encode
+/// Reject a distinguished-name value that is empty or exceeds its RFC 5280
+/// upper bound
 pub(crate) fn check_dn_field(flag: &str, value: &str, max: usize) -> Result<(), AppError> {
     if value.is_empty() {
         return Err(AppError::Config(format!("{flag} must not be empty")));

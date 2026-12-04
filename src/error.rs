@@ -1,5 +1,5 @@
 //
-// src/error.rs -- Error type and openssl error context
+// src/error.rs -- Error type and crypto error context
 //
 // Copyright (c) 2024 Jeff Garzik
 //

@@ -129,10 +129,14 @@ $ sudo security add-trusted-cert -d -r trustRoot \
 
 Remove it again when you are done.
 
-By default the root is *name-constrained* to exactly the names in the server
-certificate (RFC 5280 4.2.1.10), so even if `ca-key.pem` leaks, the root
-cannot vouch for any other site: Chrome, Firefox, Apple platforms, Go,
-OpenSSL and rustls all enforce constraints on a locally trusted root.  Pass
+By default the root is *name-constrained* to the server certificate's names
+(RFC 5280 4.2.1.10): its DNS names, with their subdomains, and its IP
+addresses.  So even if `ca-key.pem` leaks, the root cannot vouch for any
+other TLS site: Chrome, Firefox, Apple platforms, Go, OpenSSL and rustls all
+enforce constraints on a locally trusted root.  The constraints govern TLS
+names only; a root trusted system-wide may still be honoured for other
+purposes, such as email or code signing, which is another reason to remove
+it when you are done.  Pass
 `--no-name-constraints` if you intend to sign other names with the CA key
 later -- and then treat that key, and the trusted root, with corresponding
 care.
@@ -309,7 +313,7 @@ Options:
       --no-name-constraints
           Do not restrict the root CA to the server certificate's names
           
-          By default the root carries name constraints permitting exactly the names in the server certificate, so even a leaked CA key cannot vouch for anything else.  Pass this to sign other names with the CA key later.
+          By default the root carries name constraints permitting only the server certificate's DNS names (and their subdomains) and IP addresses, so a leaked CA key cannot mint a TLS certificate for any other site.  Pass this to sign other names with the CA key later.
 
       --ca-expire <CA_EXPIRE>
           CA cert: days until expiration
