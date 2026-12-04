@@ -1,0 +1,161 @@
+name: Release
+
+# Pushing a tag vX.Y.Z (matching Cargo.toml's version) builds the binaries,
+# checksums and attests them, and publishes a GitHub Release.  A pull request
+# that edits this file runs the build half only, so the workflow is exercised
+# before it is relied on.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: one fully static binary runs on any Linux distribution
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, smoke: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, smoke: true }
+          - { target: aarch64-apple-darwin, os: macos-latest, smoke: true }
+          # Cross-built on the Apple silicon runner
+          - { target: x86_64-apple-darwin, os: macos-latest, smoke: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, smoke: true }
+    env:
+      TARGET: ${{ matrix.target }}
+      # Static C runtime on Windows: no Visual C++ Redistributable needed
+      # (otherwise the .exe imports VCRUNTIME140.dll).  No effect elsewhere.
+      RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+        shell: bash
+      - name: Install the musl C toolchain (aws-lc is compiled from C)
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - run: cargo build --release --locked --target "$TARGET"
+        shell: bash
+
+      - name: Check the binary is self-contained
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            *linux-musl)
+              bin="target/$TARGET/release/self-signed-cert"
+              file "$bin"
+              if ldd "$bin" 2>/dev/null; then
+                echo "::error::$bin is dynamically linked"; exit 1
+              fi ;;
+            *windows*)
+              bin="target/$TARGET/release/self-signed-cert.exe"
+              for dll in VCRUNTIME140.dll MSVCP140.dll; do
+                if grep -qai "$dll" "$bin"; then
+                  echo "::error::$bin imports $dll, absent from a stock Windows install"; exit 1
+                fi
+              done ;;
+            *apple-darwin)
+              bin="target/$TARGET/release/self-signed-cert"
+              otool -L "$bin"
+              # Only the OS's own libraries
+              if otool -L "$bin" | tail -n +2 | grep -v -E '^\s*/(usr/lib|System/Library)/'; then
+                echo "::error::$bin links a non-system library"; exit 1
+              fi ;;
+          esac
+
+      - name: Smoke test
+        if: matrix.smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/smoke"
+          mkdir -p "$out"
+          "target/$TARGET/release/self-signed-cert" --out-dir "$out"
+          test -s "$out/server-cert.pem" && test -s "$out/ca-cert.pem"
+
+      - name: Package
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          name="self-signed-cert-$version-$TARGET"
+          mkdir -p "dist/$name"
+          cp README.md LICENSE "dist/$name/"
+          if [[ "$TARGET" == *windows* ]]; then
+            cp "target/$TARGET/release/self-signed-cert.exe" "dist/$name/"
+            (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
+          else
+            cp "target/$TARGET/release/self-signed-cert" "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+          rm -r "dist/$name"
+          ls -l dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      # Users verify with: gh attestation verify <file> --repo <owner>/<repo>
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

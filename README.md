@@ -21,6 +21,33 @@ Many options exist to tweak certificate settings.  _All CLI options are
 optional_.  The program is designed to do the right thing by default, with
 zero configuration.
 
+## Download
+
+Prebuilt binaries are attached to each
+[GitHub Release](https://github.com/jgarzik/self-signed-cert-rs/releases):
+
+| Platform | Archive |
+|---|---|
+| Linux x86-64, ARM64 | `self-signed-cert-VERSION-{x86_64,aarch64}-unknown-linux-musl.tar.gz` -- fully static, runs on any distribution |
+| macOS Apple silicon, Intel | `self-signed-cert-VERSION-{aarch64,x86_64}-apple-darwin.tar.gz` |
+| Windows x86-64 | `self-signed-cert-VERSION-x86_64-pc-windows-msvc.zip` -- no Visual C++ Redistributable needed |
+
+Each release lists SHA-256 checksums in `SHA256SUMS`, and every archive
+carries a build-provenance attestation proving it was built by this
+repository's release workflow:
+
+```
+$ sha256sum --check --ignore-missing SHA256SUMS
+$ gh attestation verify self-signed-cert-VERSION-TARGET.tar.gz --repo jgarzik/self-signed-cert-rs
+```
+
+The binaries are not code-signed, so Windows SmartScreen and macOS
+Gatekeeper may warn on first run.  Or build from source:
+
+```
+$ cargo install --locked --git https://github.com/jgarzik/self-signed-cert-rs
+```
+
 ## Requirements
 
 Building needs only a Rust toolchain (1.88 or newer) and a C compiler.
