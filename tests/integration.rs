@@ -386,6 +386,14 @@ fn long_name(n: usize) -> String {
     "a".repeat(n)
 }
 
+/// Suffix that turns a run of letters into a well-formed host name
+const HOST_SUFFIX: &str = ".test";
+
+/// A well-formed DNS host name exactly `n` characters long
+fn long_host(n: usize) -> String {
+    format!("{}{HOST_SUFFIX}", long_name(n - HOST_SUFFIX.len()))
+}
+
 // ============================================================================
 // Integration Tests
 // ============================================================================
@@ -2234,7 +2242,7 @@ fn test_long_derived_cn_omitted() {
 #[test]
 fn test_long_explicit_common_name_rejected() {
     // Explicitly asking for an impossible common name is a user error.
-    let (_temp_dir, output) = run_cert_generator(&["--srv-common-name", &long_name(65)]);
+    let (_temp_dir, output) = run_cert_generator(&["--srv-common-name", &long_host(65)]);
     assert!(
         !output.status.success(),
         "An over-long CN should be rejected"
@@ -2312,18 +2320,18 @@ fn test_empty_san_rejected() {
 #[test]
 fn test_cn_length_boundary() {
     // Exactly at the bound is legal; one over is not.
-    let (temp_dir, output) = run_cert_generator(&["--srv-common-name", &long_name(64)]);
+    let (temp_dir, output) = run_cert_generator(&["--srv-common-name", &long_host(64)]);
     assert!(
         output.status.success(),
         "A 64-character common name is legal: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        cert_subject(&temp_dir.path().join("server-cert.pem")).contains(&long_name(64)),
+        cert_subject(&temp_dir.path().join("server-cert.pem")).contains(&long_host(64)),
         "A 64-character common name should appear in the subject"
     );
 
-    let (_t2, over) = run_cert_generator(&["--srv-common-name", &long_name(65)]);
+    let (_t2, over) = run_cert_generator(&["--srv-common-name", &long_host(65)]);
     assert!(!over.status.success(), "65 characters must be rejected");
 }
 
@@ -3042,4 +3050,118 @@ fn test_country_is_printable_string() {
             "{cert}: countryName must be a PrintableString"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Subject alternative name syntax
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_malformed_dns_sans_rejected() {
+    let long_label = format!("{}.test", "a".repeat(64));
+    let long_name = format!("{}.test", vec!["a".repeat(60); 5].join("."));
+    let cases: [(&str, &str); 15] = [
+        ("foo bar.test", "not allowed"),
+        ("f*o.test", "wildcard"),
+        ("a.*.test", "wildcard"),
+        ("*", "wildcard"),
+        ("-lead.test", "hyphen"),
+        ("trail-.test", "hyphen"),
+        ("a..b.test", "empty label"),
+        ("trailing.dot.", "dot"),
+        ("1.2.3.4.5", "numeric"),
+        ("host.0x1f", "numeric"),
+        ("münchen.test", "A-label"),
+        ("[::1]", "not allowed"),
+        ("fe80::1%eth0", "not allowed"),
+        (&long_label, "63"),
+        (&long_name, "253"),
+    ];
+    for (value, reason) in cases {
+        // --san=VALUE, so clap cannot mistake "-lead.test" for a flag
+        let (_temp_dir, output) = run_cert_generator(&[&format!("--san={value}")]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "--san {value:?} should be rejected"
+        );
+        assert!(
+            stderr.contains("--san") && stderr.contains(reason),
+            "--san {value:?}: error should name the flag and mention {reason:?}, got: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn test_well_formed_dns_sans_accepted() {
+    for value in [
+        "xn--mnchen-3ya.test",
+        "*.app.localhost",
+        "under_score.test",
+        "MixedCase.Test",
+        "123.numeric-first-label.test",
+        "single",
+    ] {
+        let dir = generate_ok(&["--san", value]);
+        let text = get_cert_text(&dir.path().join("server-cert.pem"));
+        assert!(
+            extension_value(&text, "Subject Alternative Name").contains(&format!("DNS:{value}")),
+            "{value} should appear verbatim in the SAN"
+        );
+    }
+}
+
+#[test]
+fn test_wildcard_san_matches_one_label() {
+    let dir = generate_ok(&["--san", "*.app.localhost"]);
+    webpki_verify(dir.path(), "api.app.localhost").expect("wildcard should match one label");
+    assert!(
+        webpki_verify(dir.path(), "a.b.app.localhost").is_err(),
+        "a wildcard covers exactly one label"
+    );
+}
+
+#[test]
+fn test_single_label_wildcard_warns() {
+    // Chromium refuses to match a wildcard whose remainder is a single
+    // (registry-like) label -- net/cert/x509_certificate.cc -- so
+    // *.localhost never matches in a browser.
+    let (_temp_dir, output) = run_cert_generator(&["--san", "*.localhost"]);
+    assert!(
+        output.status.success(),
+        "should be accepted, with a warning"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("*.localhost") && stderr.contains("browser"),
+        "should warn that browsers will not match it, got: {stderr}"
+    );
+}
+
+#[test]
+fn test_common_name_must_be_a_host() {
+    // The server common name is copied into the SAN, so it must be a name
+    // a client could actually match.
+    for flag in ["--srv-common-name", "--common-name"] {
+        let (_temp_dir, output) = run_cert_generator(&[flag, "My Test Server"]);
+        assert!(
+            !output.status.success(),
+            "{flag} 'My Test Server' should be rejected"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(flag),
+            "error should name {flag}, got: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn test_ca_common_name_is_free_text() {
+    // The CA common name never identifies a host and is not copied anywhere
+    let dir = generate_ok(&["--ca-common-name", "My Test CA"]);
+    assert!(
+        subject_attributes(&dir.path().join("ca-cert.pem"))
+            .contains(&(String::from("CN"), String::from("My Test CA")))
+    );
 }

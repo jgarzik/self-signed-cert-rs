@@ -223,7 +223,7 @@ Options:
       --san <SAN>
           Subject alternative name for the server cert; repeatable.
           
-          IP addresses and DNS names are told apart automatically. Defaults to localhost plus the IPv4 and IPv6 loopback addresses.
+          IP addresses and DNS names are told apart automatically. Defaults to localhost plus the IPv4 and IPv6 loopback addresses. A wildcard must be the whole leftmost label, as in *.app.test; give internationalized names in their xn-- (punycode) form.
 
       --srv-common-name <SRV_COMMON_NAME>
           Server cert: common name, at most 64 characters [default: localhost]

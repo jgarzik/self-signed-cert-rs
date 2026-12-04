@@ -9,7 +9,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::error::AppError;
-use crate::identity::resolve_identity;
+use crate::identity::{check_san, resolve_identity};
 use crate::keys::{KeyAlg, parse_rsa_bits, resolve_key_config};
 use crate::spec::{CaSpec, OutputSpec, ServerSpec, Settings, Subject};
 use clap::Parser;
@@ -90,6 +90,8 @@ pub(crate) struct Args {
     ///
     /// IP addresses and DNS names are told apart automatically.
     /// Defaults to localhost plus the IPv4 and IPv6 loopback addresses.
+    /// A wildcard must be the whole leftmost label, as in *.app.test;
+    /// give internationalized names in their xn-- (punycode) form.
     #[arg(long)]
     pub(crate) san: Vec<String>,
 
@@ -240,6 +242,15 @@ pub(crate) fn check_output_name(flag: &str, value: &str) -> Result<(), AppError>
     Ok(())
 }
 
+/// Reject a value that cannot be a subject alternative name
+fn check_san_flag(flag: &str, value: &str) -> Result<(), AppError> {
+    check_san(value).map_err(|reason| {
+        AppError::Config(format!(
+            "{flag} {value:?} is not a valid host name or IP address: it {reason}"
+        ))
+    })
+}
+
 /// Validate every user-supplied name.
 ///
 /// Deliberately run on the raw arguments, *before* shared flags are expanded,
@@ -273,6 +284,18 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
     for value in &args.san {
         if value.is_empty() {
             return Err(AppError::Config(String::from("--san must not be empty")));
+        }
+        check_san_flag("--san", value)?;
+    }
+
+    // The server common name is copied into the SAN, so it must be a name a
+    // client could match.  The CA common name is free text.
+    for (flag, value) in [
+        ("--common-name", &args.common_name),
+        ("--srv-common-name", &args.srv_common_name),
+    ] {
+        if let Some(name) = value {
+            check_san_flag(flag, name)?;
         }
     }
 
