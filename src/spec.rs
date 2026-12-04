@@ -46,6 +46,8 @@ pub(crate) struct ServerSpec {
     pub(crate) subject: Subject,
     /// The names the certificate attests to; never empty
     pub(crate) sans: Vec<SanEntry>,
+    /// Also valid for TLS client authentication
+    pub(crate) client_auth: bool,
     /// Validity period, in days
     pub(crate) days: u32,
 }

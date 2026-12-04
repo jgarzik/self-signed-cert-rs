@@ -2611,26 +2611,56 @@ fn rustls_handshake(
     name: &str,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<rustls::ProtocolVersion, String> {
+    rustls_handshake_with(dir, name, versions, false)
+}
+
+/// As `rustls_handshake`; with `mutual`, the client also authenticates
+/// with `dir`'s server cert and key, and the server requires that.
+fn rustls_handshake_with(
+    dir: &std::path::Path,
+    name: &str,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+    mutual: bool,
+) -> Result<rustls::ProtocolVersion, String> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(cert_der(&dir.join("ca-cert.pem")))
         .map_err(|e| format!("root rejected: {e}"))?;
+    let roots = Arc::new(roots);
 
-    let key = PrivateKeyDer::from_pem_file(dir.join("server-key.pem"))
-        .map_err(|e| format!("server key unreadable: {e:?}"))?;
+    let key = || {
+        PrivateKeyDer::from_pem_file(dir.join("server-key.pem"))
+            .map_err(|e| format!("server key unreadable: {e:?}"))
+    };
+    let chain = || vec![cert_der(&dir.join("server-cert.pem"))];
 
-    let client_config = rustls::ClientConfig::builder_with_provider(provider.clone())
+    let client_builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(versions)
         .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let server_config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_root_certificates(roots.clone());
+    let client_config = if mutual {
+        client_builder
+            .with_client_auth_cert(chain(), key()?)
+            .map_err(|e| format!("client rejected its cert/key: {e}"))?
+    } else {
+        client_builder.with_no_client_auth()
+    };
+
+    let server_builder = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(versions)
-        .map_err(|e| e.to_string())?
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der(&dir.join("server-cert.pem"))], key)
+        .map_err(|e| e.to_string())?;
+    let server_builder = if mutual {
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider)
+            .build()
+            .map_err(|e| e.to_string())?;
+        server_builder.with_client_cert_verifier(verifier)
+    } else {
+        server_builder.with_no_client_auth()
+    };
+    let server_config = server_builder
+        .with_single_cert(chain(), key()?)
         .map_err(|e| format!("server rejected its own cert/key: {e}"))?;
 
     let server_name = ServerName::try_from(name.to_string()).map_err(|e| e.to_string())?;
@@ -3459,4 +3489,69 @@ fn test_ip_only_constrained_root_omits_common_name() {
         subject_attributes(&dir.path().join("server-cert.pem")),
         attrs(&[("CN", "10.0.0.1")])
     );
+}
+
+// ---------------------------------------------------------------------------
+// clientAuth
+// ---------------------------------------------------------------------------
+
+/// The leaf's extendedKeyUsage purposes, as OpenSSL names them
+fn leaf_eku(dir: &std::path::Path) -> String {
+    extension_value(
+        &get_cert_text(&dir.join("server-cert.pem")),
+        "Extended Key Usage",
+    )
+}
+
+/// webpki verdict on the leaf as a TLS *client* certificate
+fn webpki_verify_client(dir: &std::path::Path) -> Result<(), webpki::Error> {
+    let root = cert_der(&dir.join("ca-cert.pem"));
+    let leaf = cert_der(&dir.join("server-cert.pem"));
+    let anchor = webpki::anchor_from_trusted_cert(&root)?;
+    let ee = webpki::EndEntityCert::try_from(&leaf)?;
+    ee.verify_for_usage(
+        webpki::ALL_VERIFICATION_ALGS,
+        &[anchor],
+        &[],
+        UnixTime::now(),
+        webpki::KeyUsage::client_auth(),
+        None,
+        None,
+    )
+    .map(|_| ())
+}
+
+#[test]
+fn test_default_leaf_is_server_auth_only() {
+    // Chrome Root Program policy 1.8: publicly trusted leaves issued from
+    // 2027-03-15 must assert serverAuth only.  Match that by default.
+    let dir = generate_ok(&[]);
+    assert!(!leaf_eku(dir.path()).contains("Client"));
+    assert!(
+        webpki_verify_client(dir.path()).is_err(),
+        "a serverAuth-only certificate must not authenticate a client"
+    );
+    assert!(
+        rustls_handshake_with(dir.path(), "localhost", &[&rustls::version::TLS13], true).is_err(),
+        "mutual TLS must fail without clientAuth"
+    );
+}
+
+#[test]
+fn test_client_auth_flag() {
+    for alg in ALL_KEY_ALGS {
+        let dir = generate_ok(&["--client-auth", "--key-alg", alg]);
+        let eku = leaf_eku(dir.path());
+        assert!(
+            eku.contains("TLS Web Server Authentication")
+                && eku.contains("TLS Web Client Authentication"),
+            "{alg}: EKU should carry serverAuth and clientAuth, got {eku:?}"
+        );
+        webpki_verify_client(dir.path())
+            .unwrap_or_else(|e| panic!("{alg}: webpki should accept it for a client: {e:?}"));
+        webpki_verify(dir.path(), "localhost")
+            .unwrap_or_else(|e| panic!("{alg}: still a valid server certificate: {e:?}"));
+        rustls_handshake_with(dir.path(), "localhost", &[&rustls::version::TLS13], true)
+            .unwrap_or_else(|e| panic!("{alg}: mutual TLS handshake failed: {e}"));
+    }
 }

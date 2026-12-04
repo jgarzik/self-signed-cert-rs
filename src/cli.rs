@@ -31,6 +31,10 @@ const DEFAULT_CA_DAYS: u32 = 3650;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent command line switch, not encoded state"
+)]
 pub(crate) struct Args {
     /// Output directory for PEM files
     #[arg(short, long, default_value = ".")]
@@ -94,6 +98,15 @@ pub(crate) struct Args {
     /// give internationalized names in their xn-- (punycode) form.
     #[arg(long)]
     pub(crate) san: Vec<String>,
+
+    /// Server cert: also allow it to authenticate a TLS client
+    ///
+    /// Adds the clientAuth extended key usage, so the same certificate can
+    /// stand in for either side of a mutual-TLS test.  Off by default:
+    /// publicly trusted certificates are serverAuth only from 2027-03-15
+    /// (Chrome Root Program policy 1.8).
+    #[arg(long)]
+    pub(crate) client_auth: bool,
 
     /// Server cert: common name, at most 64 characters [default: localhost]
     ///
@@ -422,6 +435,7 @@ impl Args {
                 common_name: identity.common_name,
             },
             sans: identity.sans,
+            client_auth: self.client_auth,
             days: self.expire.unwrap_or(self.srv_expire),
         };
 

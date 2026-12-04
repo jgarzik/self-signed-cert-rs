@@ -255,7 +255,9 @@ pub(crate) fn generate_web_server_csr(
 /// Issue the server certificate for `key`, signed by the root CA.
 ///
 /// Profile (BR 7.1.2.7): authorityKeyIdentifier; basicConstraints critical,
-/// cA FALSE; keyUsage critical; extendedKeyUsage serverAuth;
+/// cA FALSE; keyUsage critical; extendedKeyUsage serverAuth, plus clientAuth
+/// on request (BR permits it; Chrome's serverAuth-only rule for leaves
+/// issued from 2027-03-15 exempts private roots);
 /// subjectAltName, critical only when the subject is empty (RFC 5280
 /// 4.2.1.6, BR 7.1.2.7.12); no subjectKeyIdentifier (BR 7.1.2.7.6: NOT
 /// RECOMMENDED -- nothing is ever issued by this key).
@@ -293,6 +295,11 @@ pub(crate) fn sign_server_certificate(
         params.key_usages.push(KeyUsagePurpose::KeyEncipherment);
     }
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    if server.client_auth {
+        params
+            .extended_key_usages
+            .push(ExtendedKeyUsagePurpose::ClientAuth);
+    }
 
     params.signed_by(key, issuer)
 }

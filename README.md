@@ -75,6 +75,13 @@ $ self-signed-cert --key-alg ed25519
 $ self-signed-cert --key-alg rsa --rsa-bits 4096
 ```
 
+Test mutual TLS -- the certificate then authenticates either side:
+
+```
+$ self-signed-cert --client-auth
+$ curl --cacert ca-cert.pem --cert server-cert.pem --key server-key.pem https://localhost:8443/
+```
+
 Bundle everything into one archive, and overwrite a previous run:
 
 ```
@@ -232,6 +239,11 @@ Options:
           Subject alternative name for the server cert; repeatable.
           
           IP addresses and DNS names are told apart automatically. Defaults to localhost plus the IPv4 and IPv6 loopback addresses. A wildcard must be the whole leftmost label, as in *.app.test; give internationalized names in their xn-- (punycode) form.
+
+      --client-auth
+          Server cert: also allow it to authenticate a TLS client
+          
+          Adds the clientAuth extended key usage, so the same certificate can stand in for either side of a mutual-TLS test.  Off by default: publicly trusted certificates are serverAuth only from 2027-03-15 (Chrome Root Program policy 1.8).
 
       --srv-common-name <SRV_COMMON_NAME>
           Server cert: common name, at most 64 characters [default: localhost]
