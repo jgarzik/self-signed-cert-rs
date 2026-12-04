@@ -23,26 +23,19 @@ zero configuration.
 
 ## Download
 
-Prebuilt binaries are attached to each
-[GitHub Release](https://github.com/jgarzik/self-signed-cert-rs/releases):
-
-| Platform | Archive |
-|---|---|
-| Linux x86-64, ARM64 | `self-signed-cert-VERSION-{x86_64,aarch64}-unknown-linux-musl.tar.gz` -- fully static, runs on any distribution |
-| macOS Apple silicon, Intel | `self-signed-cert-VERSION-{aarch64,x86_64}-apple-darwin.tar.gz` |
-| Windows x86-64 | `self-signed-cert-VERSION-x86_64-pc-windows-msvc.zip` -- no Visual C++ Redistributable needed |
-
-Each release lists SHA-256 checksums in `SHA256SUMS`, and every archive
-carries a build-provenance attestation proving it was built by this
-repository's release workflow:
+Each [GitHub Release](https://github.com/jgarzik/self-signed-cert-rs/releases)
+carries a prebuilt Windows x86-64 executable,
+`self-signed-cert-VERSION-win64.zip`.  It needs no Visual C++
+Redistributable.  The release lists its SHA-256 checksum in `SHA256SUMS`,
+and a build-provenance attestation proves it was built by this repository's
+release workflow:
 
 ```
-$ sha256sum --check --ignore-missing SHA256SUMS
-$ gh attestation verify self-signed-cert-VERSION-TARGET.tar.gz --repo jgarzik/self-signed-cert-rs
+$ gh attestation verify self-signed-cert-VERSION-win64.zip --repo jgarzik/self-signed-cert-rs
 ```
 
-The binaries are not code-signed, so Windows SmartScreen and macOS
-Gatekeeper may warn on first run.  Or build from source:
+The executable is not code-signed, so Windows SmartScreen may warn on first
+run.  On other platforms, build from source:
 
 ```
 $ cargo install --locked --git https://github.com/jgarzik/self-signed-cert-rs
