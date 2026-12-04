@@ -307,19 +307,15 @@ Options:
           Server cert: organization
 
       --srv-expire <SRV_EXPIRE>
-          Server cert: days until expiration
+          Server cert: days until expiration [default: 199]
           
           The default is the CA/Browser Forum's limit for publicly trusted certificates.  Apple platforms reject privately-rooted server certificates valid for more than 825 days.
-          
-          [default: 199]
 
       --ca-common-name <CA_COMMON_NAME>
           CA cert: common name, at most 64 characters [default: self-signed-cert local CA]
 
       --ca-country <CA_COUNTRY>
-          CA cert: country code
-          
-          [default: US]
+          CA cert: country code [default: US]
 
       --ca-state <CA_STATE>
           CA cert: state or province
@@ -336,9 +332,7 @@ Options:
           By default the root carries name constraints permitting only the server certificate's DNS names (and their subdomains) and IP addresses, so a leaked CA key cannot mint a TLS certificate for any other site.  Pass this to sign other names with the CA key later.
 
       --ca-expire <CA_EXPIRE>
-          CA cert: days until expiration
-          
-          [default: 3650]
+          CA cert: days until expiration [default: 3650]
 
       --common-name <COMMON_NAME>
           common name: Default set for both CA and server certs

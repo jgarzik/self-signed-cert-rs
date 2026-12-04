@@ -134,22 +134,22 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) srv_org: Option<String>,
 
-    /// Server cert: days until expiration
+    /// Server cert: days until expiration [default: 199]
     ///
     /// The default is the CA/Browser Forum's limit for publicly trusted
     /// certificates.  Apple platforms reject privately-rooted server
     /// certificates valid for more than 825 days.
-    #[arg(long, default_value_t = DEFAULT_SERVER_DAYS, value_parser = parse_days)]
-    pub(crate) srv_expire: u32,
+    #[arg(long, value_parser = parse_days)]
+    pub(crate) srv_expire: Option<u32>,
 
     /// CA cert: common name, at most 64 characters
     /// [default: self-signed-cert local CA]
     #[arg(long)]
     pub(crate) ca_common_name: Option<String>,
 
-    /// CA cert: country code
-    #[arg(long, default_value = "US")]
-    pub(crate) ca_country: String,
+    /// CA cert: country code [default: US]
+    #[arg(long)]
+    pub(crate) ca_country: Option<String>,
 
     /// CA cert: state or province
     #[arg(long)]
@@ -172,9 +172,9 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) no_name_constraints: bool,
 
-    /// CA cert: days until expiration
-    #[arg(long, default_value_t = DEFAULT_CA_DAYS, value_parser = parse_days)]
-    pub(crate) ca_expire: u32,
+    /// CA cert: days until expiration [default: 3650]
+    #[arg(long, value_parser = parse_days)]
+    pub(crate) ca_expire: Option<u32>,
 
     /// common name: Default set for both CA and server certs.
     #[arg(long)]
@@ -318,12 +318,12 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
     for (flag, value) in [
         ("--country", &args.country),
         ("--srv-country", &args.srv_country),
+        ("--ca-country", &args.ca_country),
     ] {
         if let Some(code) = value {
             check_country(flag, code)?;
         }
     }
-    check_country("--ca-country", &args.ca_country)?;
 
     for value in &args.san {
         if value.is_empty() {
@@ -332,15 +332,14 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
         check_san_flag("--san", value)?;
     }
 
-    // The server common name is copied into the SAN, so it must be a name a
-    // client could match.  The CA common name is free text.
-    for (flag, value) in [
-        ("--common-name", &args.common_name),
-        ("--srv-common-name", &args.srv_common_name),
-    ] {
-        if let Some(name) = value {
-            check_san_flag(flag, name)?;
-        }
+    // The server common name is copied into the SAN, so whichever flag
+    // supplies it must be a name a client could match.  The CA common name
+    // is free text, so --common-name is unconstrained when --srv-common-name
+    // overrides it for the server.
+    if let Some(name) = &args.srv_common_name {
+        check_san_flag("--srv-common-name", name)?;
+    } else if let Some(name) = &args.common_name {
+        check_san_flag("--common-name", name)?;
     }
 
     check_output_name("--ca-key-out", &args.ca_key_out)?;
@@ -354,6 +353,10 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Default CA country code.  CA/Browser Forum BR 7.1.2.10.2 requires a CA
+/// subject to carry countryName, organizationName and commonName.
+const DEFAULT_CA_COUNTRY: &str = "US";
+
 /// Default CA common name.  Not a host name: the CA never identifies a service.
 const DEFAULT_CA_COMMON_NAME: &str = "self-signed-cert local CA";
 
@@ -361,14 +364,13 @@ const DEFAULT_CA_COMMON_NAME: &str = "self-signed-cert local CA";
 /// subject to carry countryName, organizationName and commonName.
 const DEFAULT_CA_ORGANIZATION: &str = "self-signed-cert";
 
-/// A per-certificate value, overridden by its shared counterpart.
+/// A per-certificate value, falling back to its shared default.
 ///
-/// The shared flags (`--org`, `--city`, ...) take precedence over the
-/// `--ca-*` / `--srv-*` ones, as they always have: a `--ca-country` default of
-/// `US` is indistinguishable from one typed by the user, so the shared flag is
-/// the only one whose presence is known for certain.
-fn shared_or(shared: Option<&String>, specific: Option<&String>) -> Option<String> {
-    shared.or(specific).cloned()
+/// Specific flags (`--ca-*`, `--srv-*`) override the shared flags (`--org`,
+/// `--city`, ...), matching the documented role of the shared flags as
+/// defaults for both certificates.
+fn specific_or_shared(specific: Option<&String>, shared: Option<&String>) -> Option<String> {
+    specific.or(shared).cloned()
 }
 
 /// An output file name; the empty string suppresses the file
@@ -384,7 +386,7 @@ impl Args {
 
         let mut identity = resolve_identity(
             &self.san,
-            shared_or(self.common_name.as_ref(), self.srv_common_name.as_ref()).as_deref(),
+            specific_or_shared(self.srv_common_name.as_ref(), self.common_name.as_ref()).as_deref(),
         );
 
         // With no DNS SAN, OpenSSL checks the subject common name against the
@@ -409,35 +411,41 @@ impl Args {
 
         let ca = CaSpec {
             subject: Subject {
-                country: Some(self.country.clone().unwrap_or(self.ca_country)),
-                state: shared_or(self.state.as_ref(), self.ca_state.as_ref()),
-                locality: shared_or(self.city.as_ref(), self.ca_city.as_ref()),
+                country: Some(
+                    specific_or_shared(self.ca_country.as_ref(), self.country.as_ref())
+                        .unwrap_or_else(|| String::from(DEFAULT_CA_COUNTRY)),
+                ),
+                state: specific_or_shared(self.ca_state.as_ref(), self.state.as_ref()),
+                locality: specific_or_shared(self.ca_city.as_ref(), self.city.as_ref()),
                 organization: Some(
-                    shared_or(self.org.as_ref(), self.ca_org.as_ref())
+                    specific_or_shared(self.ca_org.as_ref(), self.org.as_ref())
                         .unwrap_or_else(|| String::from(DEFAULT_CA_ORGANIZATION)),
                 ),
                 common_name: Some(
-                    shared_or(self.common_name.as_ref(), self.ca_common_name.as_ref())
+                    specific_or_shared(self.ca_common_name.as_ref(), self.common_name.as_ref())
                         .unwrap_or_else(|| String::from(DEFAULT_CA_COMMON_NAME)),
                 ),
             },
             constrain_to: constrained.then(|| identity.sans.clone()),
-            days: self.expire.unwrap_or(self.ca_expire),
+            days: self.ca_expire.or(self.expire).unwrap_or(DEFAULT_CA_DAYS),
         };
 
         let server = ServerSpec {
             subject: Subject {
                 // CA/Browser Forum BR 7.1.2.7.2: a domain-validated subject
                 // needs nothing beyond the common name, so add no defaults.
-                country: shared_or(self.country.as_ref(), self.srv_country.as_ref()),
-                state: shared_or(self.state.as_ref(), self.srv_state.as_ref()),
-                locality: shared_or(self.city.as_ref(), self.srv_city.as_ref()),
-                organization: shared_or(self.org.as_ref(), self.srv_org.as_ref()),
+                country: specific_or_shared(self.srv_country.as_ref(), self.country.as_ref()),
+                state: specific_or_shared(self.srv_state.as_ref(), self.state.as_ref()),
+                locality: specific_or_shared(self.srv_city.as_ref(), self.city.as_ref()),
+                organization: specific_or_shared(self.srv_org.as_ref(), self.org.as_ref()),
                 common_name: identity.common_name,
             },
             sans: identity.sans,
             client_auth: self.client_auth,
-            days: self.expire.unwrap_or(self.srv_expire),
+            days: self
+                .srv_expire
+                .or(self.expire)
+                .unwrap_or(DEFAULT_SERVER_DAYS),
         };
 
         // A certificate whose subject equals its issuer's is self-issued

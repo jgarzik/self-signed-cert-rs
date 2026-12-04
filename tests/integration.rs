@@ -3821,3 +3821,84 @@ fn test_server_subject_must_differ_from_root_per_rfc5280() {
         );
     }
 }
+
+#[test]
+fn test_specific_flags_override_shared_defaults() {
+    // Shared flags set defaults for both certificates; specific --srv-* and
+    // --ca-* flags override them.  When --srv-common-name supplies the server
+    // CN, --common-name only feeds the CA and may be free text.
+    let dir = generate_ok(&[
+        "--country",
+        "DE",
+        "--ca-country",
+        "FR",
+        "--org",
+        "Shared",
+        "--srv-org",
+        "ServerOrg",
+        "--state",
+        "SharedST",
+        "--ca-state",
+        "CaST",
+        "--city",
+        "SharedCity",
+        "--srv-city",
+        "SrvCity",
+        "--common-name",
+        "Shared CA",
+        "--srv-common-name",
+        "app.test",
+        "--expire",
+        "365",
+        "--srv-expire",
+        "30",
+        "--ca-expire",
+        "730",
+    ]);
+    assert_eq!(
+        subject_attributes(&dir.path().join("ca-cert.pem")),
+        attrs(&[
+            ("C", "FR"),
+            ("ST", "CaST"),
+            ("L", "SharedCity"),
+            ("O", "Shared"),
+            ("CN", "Shared CA"),
+        ])
+    );
+    assert_eq!(
+        subject_attributes(&dir.path().join("server-cert.pem")),
+        attrs(&[
+            ("C", "DE"),
+            ("ST", "SharedST"),
+            ("L", "SrvCity"),
+            ("O", "ServerOrg"),
+            ("CN", "app.test"),
+        ])
+    );
+    let leaf = dir.path().join("server-cert.pem");
+    let ca = dir.path().join("ca-cert.pem");
+    assert!(valid_in_days(&leaf, 29), "leaf should be valid at 29 days");
+    assert!(!valid_in_days(&leaf, 30), "leaf should expire by 30 days");
+    assert!(valid_in_days(&ca, 729), "CA should be valid at 729 days");
+    assert!(!valid_in_days(&ca, 730), "CA should expire by 730 days");
+
+    // And overriding only the CA common name keeps --common-name on the server
+    let dir2 = generate_ok(&[
+        "--common-name",
+        "app.test",
+        "--ca-common-name",
+        "Custom CA",
+        "--org",
+        "Acme",
+        "--country",
+        "US",
+    ]);
+    assert_eq!(
+        subject_attributes(&dir2.path().join("ca-cert.pem")),
+        attrs(&[("C", "US"), ("O", "Acme"), ("CN", "Custom CA")])
+    );
+    assert_eq!(
+        subject_attributes(&dir2.path().join("server-cert.pem")),
+        attrs(&[("C", "US"), ("O", "Acme"), ("CN", "app.test")])
+    );
+}
