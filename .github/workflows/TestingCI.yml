@@ -1,12 +1,22 @@
 name: Rust
 
 on:
+  # Branch pushes are covered by their pull request; building main as well
+  # keeps its cache warm and its status current.
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+  # Advisories, toolchains and runner images change without a commit here.
+  schedule:
+    - cron: "17 6 * * 1"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+# Least privilege: nothing by default, read-only checkout per job.
+permissions: {}
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,12 +26,17 @@ jobs:
   lint:
     name: rustfmt + clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+      - uses: actions/checkout@v7
         with:
-          toolchain: stable
-          components: rustfmt, clippy
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       # No `-- -D warnings`: lint levels are declared in Cargo.toml's [lints]
       # tables, so CI enforces exactly the policy the repo states, no more.
@@ -30,97 +45,235 @@ jobs:
   msrv:
     name: MSRV (rust-version in Cargo.toml)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Read rust-version from Cargo.toml
         id: msrv
-        run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)" >> $GITHUB_OUTPUT
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+        run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install "$MSRV" --profile minimal && rustup default "$MSRV"
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
         with:
-          toolchain: ${{ steps.msrv.outputs.version }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # --locked: prove the committed Cargo.lock resolves under the declared MSRV
       - run: cargo build --locked --verbose
 
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998
+      - uses: actions/checkout@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
+      # A prebuilt cargo-audit from install-action (checksum-verified) instead
+      # of rustsec/audit-check, which compiles cargo-audit on every run, needs
+      # checks: write to report, and still targets the deprecated Node 20.
+      # Latest release: a newer scanner only finds more.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
+  pkilint:
+    name: pkilint (CA/Browser Forum + RFC 5280 profile lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install pkilint
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pkilint"
+          "$RUNNER_TEMP/pkilint/bin/pip" install --quiet pkilint==0.13.5
+          echo "$RUNNER_TEMP/pkilint/bin" >> "$GITHUB_PATH"
+      # DigiCert's pkilint checks the output against the CA/Browser Forum TLS
+      # profiles (and plain RFC 5280 for the algorithms those do not admit).
+      # A private test CA always trips a few findings -- internal names, no
+      # revocation service -- and a few are deliberate, documented choices;
+      # those are allowlisted below.  Anything else fails the job.
+      - name: Lint generated certificates
+        shell: python {0}
+        run: |
+          """Lint generated certificates with pkilint; fail on any unexpected finding."""
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+
+          BIN = os.environ.get("SSC_BIN", "target/release/self-signed-cert")
+
+          # Findings inherent to a private test CA, or deliberate, documented choices.
+          # Anything else fails the job.
+          ROOT_OK = {
+              "cabf.ca_certificate_no_digital_signature_bit",  # root never signs OCSP
+              "cabf.serverauth.root_basic_constraints_pathlenconstraint_present",  # pathLen 0: leaves only
+              "cabf.serverauth.root.unknown_extension_present",  # nameConstraints on the root
+              "cabf.internal_domain_name",  # localhost in the name constraints
+              "pkix.subject_key_identifier_rfc7093_method_1_identified",
+          }
+          LEAF_OK = {
+              "cabf.internal_domain_name",  # localhost
+              "cabf.internal_ip_address",  # 127.0.0.1, ::1
+              "cabf.serverauth.dv.common_name_attribute_present",  # CN kept, equal to a SAN
+              "cabf.serverauth.subscriber.authority_info_access_extension_absent",  # no CA infrastructure
+              "cabf.serverauth.subscriber.certificate_policies_extension_absent",  # CA/B OIDs are for public CAs
+              "cabf.serverauth.subscriber.revocation_information_absent",  # no CRL/OCSP service
+              "msft.end_entity.revocation_information_absent",
+              "cabf.serverauth.subscriber_rsa_digitalsignature_and_keyencipherment_present",  # TLS 1.2 RSA kex
+          }
+          # Algorithms the CA/B Forum profile does not admit: checked against RFC 5280 only
+          PKIX_OK = {
+              "pkix.invalid_domain_name_syntax",  # pkilint rejects single-label "localhost"
+              "pkix.certificate_skid_end_entity_missing",  # BR 7.1.2.7.6 overrides RFC 5280's SHOULD
+              "pkix.subject_key_identifier_rfc7093_method_1_identified",
+              "pkix.unsupported_algorithm",  # pkilint cannot verify ML-DSA signatures
+          }
+
+
+          def lint(tool, args):
+              """Run a pkilint tool; return the set of finding codes (crash = failure)."""
+              out = subprocess.run([tool, "lint", "-f", "JSON", *args], capture_output=True, text=True)
+              try:
+                  results = json.loads(out.stdout)["results"]
+              except (json.JSONDecodeError, KeyError):
+                  sys.exit(f"{tool} {args} produced no JSON:\n{out.stdout}\n{out.stderr}")
+              return {f["code"] for r in results for f in r["finding_descriptions"]}
+
+
+          failures = []
+
+
+          def check(label, codes, allowed):
+              unexpected = sorted(codes - allowed)
+              status = "FAIL" if unexpected else "ok"
+              print(f"{status:4} {label}: {sorted(codes)}")
+              if unexpected:
+                  failures.append(f"{label}: unexpected {unexpected}")
+
+
+          CABF_RUNS = [
+              ["--key-alg", "ecdsa-p256"],
+              ["--key-alg", "ecdsa-p384"],
+              ["--key-alg", "rsa"],
+              ["--key-alg", "rsa", "--rsa-bits", "4096"],
+              ["--san", "www.example.com", "--san", "203.0.113.7"],
+              ["--client-auth"],
+          ]
+          PKIX_RUNS = [["--key-alg", alg] for alg in ("ed25519", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87")]
+
+          for args in CABF_RUNS + PKIX_RUNS:
+              with tempfile.TemporaryDirectory() as d:
+                  subprocess.run([BIN, "-q", "-o", d, *args], check=True)
+                  root, leaf = f"{d}/ca-cert.pem", f"{d}/server-cert.pem"
+                  label = " ".join(args)
+                  if args in CABF_RUNS:
+                      check(f"[{label}] root", lint("lint_cabf_serverauth_cert", ["-t", "ROOT-CA", root]), ROOT_OK)
+                      check(f"[{label}] leaf", lint("lint_cabf_serverauth_cert", ["-t", "DV-FINAL-CERTIFICATE", leaf]), LEAF_OK)
+                      check(f"[{label}] chain", lint("lint_pkix_signer_signee_cert_chain", [root, leaf]), set())
+                  else:
+                      check(f"[{label}] root", lint("lint_pkix_cert", [root]), PKIX_OK)
+                      check(f"[{label}] leaf", lint("lint_pkix_cert", [leaf]), PKIX_OK)
+                      check(f"[{label}] chain", lint("lint_pkix_signer_signee_cert_chain", [root, leaf]), PKIX_OK)
+
+          if failures:
+              sys.exit("pkilint found unexpected issues:\n  " + "\n  ".join(failures))
+          print("pkilint: only expected findings")
 
   linux-ubuntu:
+    name: linux-ubuntu
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
         run: cargo build --release --locked --verbose
       - name: Run tests
         run: cargo test --release --locked --verbose
 
   macos-homebrew:
+    name: macos-homebrew
     runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+      - uses: actions/checkout@v7
         with:
-          toolchain: stable
-      - run: echo "version=$(rustc --version)" >> $GITHUB_OUTPUT
-        id: rust-version
-      - uses: actions/cache@v4
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: ~/.cargo/registry/index
-          key: index-${{ runner.os }}-${{ github.run_number }}
-          restore-keys: |
-            index-${{ runner.os }}-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/registry/cache
-          key: registry-${{ runner.os }}-${{ steps.rust-version.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # NB: no `cargo generate-lockfile` -- that would discard the committed
       # Cargo.lock and leave the pinned dependency set untested.
       - run: cargo fetch --locked
+      # The build needs no OpenSSL; the integration tests use the openssl CLI
+      # as an independent validator, and the system one is LibreSSL.
       - name: Use homebrew OpenSSL for test validation (system openssl is LibreSSL)
-        run: echo "OPENSSL_BIN=$(brew --prefix openssl@3)/bin/openssl" >> $GITHUB_ENV
+        run: echo "OPENSSL_BIN=$(brew --prefix openssl@3)/bin/openssl" >> "$GITHUB_ENV"
       - run: cargo build --release --locked --verbose
       - run: cargo test --release --locked --verbose
       - name: Smoke test
-        run: cargo run --release --locked -- --out-dir "${{ runner.temp }}"
+        run: cargo run --release --locked -- --out-dir "$RUNNER_TEMP"
 
-  windows-vcpkg:
+  windows-msvc:
+    name: windows-msvc
     runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # Link the C runtime statically, so the published .exe runs on a
+      # stock Windows install: by default it imports VCRUNTIME140.dll,
+      # which only the Visual C++ Redistributable provides.  The cc crate
+      # follows suit and builds aws-lc with /MT.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+      - uses: actions/checkout@v7
         with:
-          toolchain: stable
-      - run: echo "version=$(rustc --version)" >> $GITHUB_OUTPUT
-        id: rust-version
-      - run: echo "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - run: vcpkg install openssl:x64-windows-static-md
-      - uses: actions/cache@v4
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: ~/.cargo/registry/index
-          key: index-${{ runner.os }}-${{ github.run_number }}
-          restore-keys: |
-            index-${{ runner.os }}-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/registry/cache
-          key: registry-${{ runner.os }}-${{ steps.rust-version.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fetch --locked
-      - uses: actions/cache@v4
-        with:
-          path: target
-          key: target-${{ github.job }}-${{ steps.rust-version.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+      # The build needs no OpenSSL; the integration tests use the openssl
+      # CLI as an independent validator, and Git for Windows ships one.
       - name: Locate an openssl CLI for test validation
         shell: pwsh
         run: |
           $candidates = @(
-            "$env:VCPKG_ROOT\installed\x64-windows-static-md\tools\openssl\openssl.exe",
             "$env:ProgramFiles\Git\usr\bin\openssl.exe",
-            "C:\Program Files\Git\usr\bin\openssl.exe"
+            "$env:ProgramFiles\Git\mingw64\bin\openssl.exe"
           )
           $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $found) { throw "No openssl CLI found; integration tests cannot validate certificates" }
@@ -128,10 +281,24 @@ jobs:
           "OPENSSL_BIN=$found" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: cargo build --release --locked --verbose
       - run: cargo test --release --locked --verbose
+      # The runner has Visual Studio, so the smoke test below cannot notice
+      # a missing runtime; check the imports directly.
+      - name: Check the .exe needs no Visual C++ Redistributable
+        shell: pwsh
+        run: |
+          $exe = [IO.File]::ReadAllBytes("target\release\self-signed-cert.exe")
+          $text = [Text.Encoding]::ASCII.GetString($exe)
+          foreach ($dll in "VCRUNTIME140.dll", "MSVCP140.dll") {
+            if ($text.IndexOf($dll, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+              throw "self-signed-cert.exe imports $dll, absent from a stock Windows install"
+            }
+          }
+          "no Visual C++ runtime imports"
       - name: Smoke test
-        run: cargo run --release --locked -- --out-dir "${{ runner.temp }}"
+        shell: pwsh
+        run: cargo run --release --locked -- --out-dir "$env:RUNNER_TEMP"
       - name: Upload self-signed-cert.exe as an artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: self-signed-cert-win64-exe
           path: target/release/self-signed-cert.exe

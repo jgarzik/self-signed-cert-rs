@@ -11,13 +11,29 @@ readme = "README.md"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+# aws-lc-rs is the crypto backend behind rcgen; it is named directly for its
+# CSPRNG and Ed25519 key encoding, and so the Windows build gets prebuilt
+# NASM objects (rcgen's aws_lc_rs feature does not enable them).
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 clap = { version = "4.6", features = ["derive"] }
-openssl = "0.10.81"
-zip = { version = "8", default-features = false, features = ["deflate", "time"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls-pki-types = "1.16"
+time = "0.3"
+zip = { version = "9", default-features = false, features = ["deflate", "time"] }
 
 [dev-dependencies]
+# rcgen again, with x509-parser, so tests can sign a rogue certificate with
+# a generated CA key and prove the CA's name constraints refuse it.
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 tempfile = "3.27"
-zip = { version = "8", default-features = false, features = ["deflate", "time"] }
+# Strict, independent validators for the generated certificates: webpki is
+# the path validator behind rustls, and the handshake tests drive a real
+# rustls client and server in memory.  x509-parser reads individual fields
+# so tests assert on structure rather than on openssl's text rendering.
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki = { package = "rustls-webpki", version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
+x509-parser = "0.18.1"
+zip = { version = "9", default-features = false, features = ["deflate", "time"] }
 
 [profile.release]
 lto = true
