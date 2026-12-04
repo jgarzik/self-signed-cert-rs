@@ -270,6 +270,12 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    env:
+      # Link the C runtime statically, so the published .exe runs on a
+      # stock Windows install: by default it imports VCRUNTIME140.dll,
+      # which only the Visual C++ Redistributable provides.  The cc crate
+      # follows suit and builds aws-lc with /MT.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -294,6 +300,19 @@ jobs:
           "OPENSSL_BIN=$found" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: cargo build --release --locked --verbose
       - run: cargo test --release --locked --verbose
+      # The runner has Visual Studio, so the smoke test below cannot notice
+      # a missing runtime; check the imports directly.
+      - name: Check the .exe needs no Visual C++ Redistributable
+        shell: pwsh
+        run: |
+          $exe = [IO.File]::ReadAllBytes("target\release\self-signed-cert.exe")
+          $text = [Text.Encoding]::ASCII.GetString($exe)
+          foreach ($dll in "VCRUNTIME140.dll", "MSVCP140.dll") {
+            if ($text.IndexOf($dll, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+              throw "self-signed-cert.exe imports $dll, absent from a stock Windows install"
+            }
+          }
+          "no Visual C++ runtime imports"
       - name: Smoke test
         shell: pwsh
         run: cargo run --release --locked -- --out-dir "$env:RUNNER_TEMP"
