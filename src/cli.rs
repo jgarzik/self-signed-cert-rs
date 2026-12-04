@@ -342,6 +342,19 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
         check_san_flag("--common-name", name)?;
     }
 
+    if args.out_dir.is_empty() {
+        return Err(AppError::Config(String::from(
+            "--out-dir must not be empty",
+        )));
+    }
+    if let Some(out_zip) = &args.out_zip
+        && out_zip.is_empty()
+    {
+        return Err(AppError::Config(String::from(
+            "--out-zip must not be empty",
+        )));
+    }
+
     check_output_name("--ca-key-out", &args.ca_key_out)?;
     check_output_name("--ca-cert-out", &args.ca_cert_out)?;
     check_output_name("--key-out", &args.key_out)?;

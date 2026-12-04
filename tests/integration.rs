@@ -3902,3 +3902,43 @@ fn test_specific_flags_override_shared_defaults() {
         attrs(&[("C", "US"), ("O", "Acme"), ("CN", "app.test")])
     );
 }
+
+#[test]
+fn test_existing_later_file_leaves_no_partial_outputs() {
+    // If server-cert.pem already exists and --force is not given, running
+    // must fail without first writing ca-key.pem, ca-cert.pem, or
+    // server-key.pem into the directory.
+    let temp = tempfile::tempdir().unwrap();
+    let existing = temp.path().join("server-cert.pem");
+    std::fs::write(&existing, b"keep me").unwrap();
+
+    let output = run_in_dir(temp.path(), &[]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("already exists"), "got: {stderr}");
+
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+    for name in ["ca-key.pem", "ca-cert.pem", "server-key.pem"] {
+        assert!(
+            !temp.path().join(name).exists(),
+            "{name} should not be created when another output already exists"
+        );
+    }
+}
+
+#[test]
+fn test_empty_out_dir_and_out_zip_rejected() {
+    for (flag, args) in [
+        ("--out-dir", &["--out-dir", ""][..]),
+        ("--out-zip", &["--out-zip", ""][..]),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let output = run_in_dir(temp.path(), args);
+        assert!(!output.status.success(), "{flag} \"\" should be rejected");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(flag),
+            "error should name {flag}, got: {stderr}"
+        );
+    }
+}

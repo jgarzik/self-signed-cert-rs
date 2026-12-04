@@ -11,6 +11,7 @@
 use crate::error::AppError;
 use crate::identity::SanEntry;
 use crate::keys::KeyConfig;
+use crate::spec::OutputSpec;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -117,21 +118,48 @@ pub(crate) fn create_file(path: &Path, mode: u32, force: bool) -> Result<std::fs
     })
 }
 
-/// Reject an output set in which two artifacts would land on the same file.
+/// Validate the planned outputs before generating keys or writing anything.
 ///
-/// Every `FileOutput` is joined against the same base path, so equal `name`
-/// means equal `path`; one pass covers both loose and archive output.  This
-/// runs before anything is created, so a rejected set leaves the filesystem
-/// untouched -- previously `--force` would unlink and rewrite, silently
-/// leaving one artifact holding another's bytes.
-pub(crate) fn check_output_collisions(outputs: &[FileOutput]) -> Result<(), AppError> {
-    for (index, output) in outputs.iter().enumerate() {
-        if let Some(earlier) = outputs[..index].iter().find(|o| o.name == output.name) {
+/// Rejects colliding artifact names (every file is joined against the same
+/// base directory or archive root, so equal names always collide), and when
+/// `--force` is not set refuses to run if any target path already exists --
+/// preventing partial output (including private keys) from being left behind
+/// when a later file already exists.  `create_file` still opens with
+/// `create_new(true)` to guard against races.
+pub(crate) fn check_output_plan(output: &OutputSpec) -> Result<(), AppError> {
+    let planned: Vec<(&str, &str)> = [
+        (output.ca_key.as_deref(), "root CA private key"),
+        (output.ca_cert.as_deref(), "root CA certificate"),
+        (output.server_key.as_deref(), "server private key"),
+        (output.csr.as_deref(), "server cert signing request"),
+        (output.server_cert.as_deref(), "server certificate"),
+    ]
+    .into_iter()
+    .filter_map(|(name, label)| name.map(|n| (n, label)))
+    .collect();
+
+    for (index, (name, label)) in planned.iter().enumerate() {
+        if let Some((_, earlier_label)) = planned[..index].iter().find(|(n, _)| n == name) {
             return Err(AppError::Config(format!(
-                "{} would be written twice: once as the {}, once as the {}; \
-                 give them distinct names",
-                output.name, earlier.label, output.label
+                "{name} would be written twice: once as the {earlier_label}, once as the {label}; \
+                 give them distinct names"
             )));
+        }
+    }
+
+    if !output.force {
+        if let Some(out_zip) = &output.zip {
+            let path = PathBuf::from(out_zip);
+            if std::fs::symlink_metadata(&path).is_ok() {
+                return Err(AppError::Exists(path));
+            }
+        } else {
+            for (name, _) in planned {
+                let path = output.dir.join(name);
+                if std::fs::symlink_metadata(&path).is_ok() {
+                    return Err(AppError::Exists(path));
+                }
+            }
         }
     }
 
