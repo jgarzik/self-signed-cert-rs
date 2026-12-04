@@ -3778,3 +3778,46 @@ fn test_name_constraints_deduplicate_dns_case_insensitively() {
         Some((strings(&["DNS:App.Test"]), strings(&[ALL_V4, ALL_V6])))
     );
 }
+
+#[test]
+fn test_server_subject_must_differ_from_root_per_rfc5280() {
+    // RFC 5280 7.1 compares DN string attributes case-insensitively with
+    // leading/trailing spaces stripped and internal whitespace collapsed.
+    for args in [
+        &[
+            "--ca-common-name",
+            "Foo.Test",
+            "--srv-common-name",
+            "foo.test",
+            "--ca-org",
+            "Acme",
+            "--srv-org",
+            "acme",
+            "--country",
+            "US",
+        ][..],
+        &[
+            "--ca-common-name",
+            "foo.test",
+            "--srv-common-name",
+            "foo.test",
+            "--ca-org",
+            "Acme  Corp",
+            "--srv-org",
+            " acme corp ",
+            "--country",
+            "US",
+        ][..],
+    ] {
+        let (_dir, output) = run_cert_generator(args);
+        assert!(
+            !output.status.success(),
+            "RFC 5280-equivalent subjects must be refused for {args:?}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("identical subjects"),
+            "expected identical-subject error for {args:?}, got: {stderr}"
+        );
+    }
+}

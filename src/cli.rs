@@ -442,9 +442,10 @@ impl Args {
 
         // A certificate whose subject equals its issuer's is self-issued
         // (RFC 5280 3.2, 6.1): path builders take the leaf for a CA
-        // certificate, and OpenSSL rejects it as "self-signed".  Shared
-        // flags can produce this, so refuse rather than emit it.
-        if server.subject == ca.subject {
+        // certificate, and OpenSSL rejects it as "self-signed".  Compare per
+        // RFC 5280 7.1 (case- and whitespace-insensitively) so visually
+        // distinct spellings that X.509 considers identical are also caught.
+        if server.subject.same_x509_name(&ca.subject) {
             return Err(AppError::Config(String::from(
                 "the server and root CA certificates would have identical subjects, \
                  which makes the server certificate look self-signed; name the server \
