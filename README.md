@@ -21,6 +21,26 @@ Many options exist to tweak certificate settings.  _All CLI options are
 optional_.  The program is designed to do the right thing by default, with
 zero configuration.
 
+## Download
+
+Each [GitHub Release](https://github.com/jgarzik/self-signed-cert-rs/releases)
+carries a prebuilt Windows x86-64 executable,
+`self-signed-cert-VERSION-win64.zip`.  It needs no Visual C++
+Redistributable.  The release lists its SHA-256 checksum in `SHA256SUMS`,
+and a build-provenance attestation proves it was built by this repository's
+release workflow:
+
+```
+$ gh attestation verify self-signed-cert-VERSION-win64.zip --repo jgarzik/self-signed-cert-rs
+```
+
+The executable is not code-signed, so Windows SmartScreen may warn on first
+run.  On other platforms, build from source:
+
+```
+$ cargo install --locked --git https://github.com/jgarzik/self-signed-cert-rs
+```
+
 ## Requirements
 
 Building needs only a Rust toolchain (1.88 or newer) and a C compiler.

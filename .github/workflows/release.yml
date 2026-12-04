@@ -1,0 +1,120 @@
+name: Release
+
+# Pushing a tag vX.Y.Z (matching Cargo.toml's version) builds the Windows
+# .exe, checksums and attests it, and publishes a GitHub Release.  A pull request
+# that edits this file runs the build half only, so the workflow is exercised
+# before it is relied on.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (windows x86-64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      # Static C runtime: the .exe runs without the Visual C++
+      # Redistributable (otherwise it imports VCRUNTIME140.dll).
+      RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - run: cargo build --release --locked --target "$TARGET"
+
+      - name: Check the .exe needs no Visual C++ Redistributable
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release/self-signed-cert.exe"
+          for dll in VCRUNTIME140.dll MSVCP140.dll; do
+            if grep -qai "$dll" "$bin"; then
+              echo "::error::$bin imports $dll, absent from a stock Windows install"; exit 1
+            fi
+          done
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/smoke"
+          mkdir -p "$out"
+          "target/$TARGET/release/self-signed-cert.exe" --out-dir "$out"
+          test -s "$out/server-cert.pem" && test -s "$out/ca-cert.pem"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          name="self-signed-cert-$version-win64"
+          mkdir -p "dist/$name"
+          cp README.md LICENSE "target/$TARGET/release/self-signed-cert.exe" "dist/$name/"
+          (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
+          rm -r "dist/$name"
+          ls -l dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      # Users verify with: gh attestation verify <file> --repo <owner>/<repo>
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
