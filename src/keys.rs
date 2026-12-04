@@ -28,7 +28,7 @@ pub(crate) enum KeyAlg {
     EcdsaP256,
     /// NIST P-384, signed with SHA-384
     EcdsaP384,
-    /// Edwards-curve DSA, no separate digest
+    /// Edwards-curve DSA, no separate digest; not accepted by browsers
     Ed25519,
     /// RSA at --rsa-bits, signed with SHA-256
     Rsa,

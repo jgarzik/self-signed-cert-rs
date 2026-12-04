@@ -71,9 +71,13 @@ $ self-signed-cert --san api.test --san 10.0.0.7 --san fd00::1
 Pick a different key algorithm:
 
 ```
-$ self-signed-cert --key-alg ed25519
+$ self-signed-cert --key-alg ecdsa-p384
 $ self-signed-cert --key-alg rsa --rsa-bits 4096
 ```
+
+Ed25519 suits non-browser clients (Go, rustls, OpenSSL); no browser accepts
+it in a certificate.  The `ml-dsa-*` algorithms are for post-quantum testing;
+see below.
 
 Test mutual TLS -- the certificate then authenticates either side:
 
@@ -139,13 +143,18 @@ care.
 |---|---|---|
 | Key algorithm | ECDSA P-256 | Mozilla's [Server Side TLS](https://ssl-config.mozilla.org/) "Modern" profile is ECDSA P-256/P-384 only. Smaller and faster than RSA at equivalent strength. |
 | Server names | `localhost`, `127.0.0.1`, `::1` | Covers every way a test client reaches a local server. Addresses are emitted as `iPAddress`, which is the only form a strict client will match. |
-| Identity location | Subject alternative name | [RFC 9525](https://www.rfc-editor.org/info/rfc9525/) (2023) removed the common name from hostname matching. The common name is retained for readability and copied into the SAN. |
+| Identity location | Subject alternative name | [RFC 9525](https://www.rfc-editor.org/info/rfc9525/) (2023) removed the common name from hostname matching. The common name is retained for readability and copied into the SAN; it is omitted when it would not fit (64 characters), or when the server has no DNS name and the root is name-constrained, since OpenSSL would check an address there against the DNS constraints. |
+| Server subject | `CN=` the first name only | The CA/Browser Forum leaf profile (BR 7.1.2.7.2) for domain-validated certificates.  `--srv-*` options add organization and locality fields if you want them. |
+| Root subject | `C=US, O=self-signed-cert, CN=self-signed-cert local CA` | BR 7.1.2.10.2 requires country, organization and common name on a CA, and a recognizable name makes the root easy to find, and remove, in a trust store. |
 | Server cert validity | 199 days | The CA/Browser Forum maximum for publicly trusted certificates issued from 2026-03-15 ([BR 6.3.2](https://github.com/cabforum/servercert/blob/main/docs/BR.md), ballot SC-081), so the certificate behaves like a real one.  No client enforces that schedule on a private root, but Apple rejects privately rooted server certificates beyond 825 days. |
 | Root CA validity | 3650 days | The CA must outlive the certificates it signs. |
 | `notBefore` | one hour in the past | Tolerates a client whose clock trails the generating host. |
 | Serial numbers | 128 random bits | RFC 5280 requires a positive integer; CA/Browser Forum baseline requirement 7.1 requires at least 64 bits of CSPRNG output. |
-| Leaf key usage | `digitalSignature` (+ `keyEncipherment` for RSA) | CA/Browser Forum BR 7.1.2.7.11. |
-| CA basic constraints | `CA:TRUE, pathlen:0` | This CA signs end-entity certificates only. |
+| Leaf key usage | `digitalSignature` (+ `keyEncipherment` for RSA) | CA/Browser Forum BR 7.1.2.7.11.  `keyEncipherment` lets an RSA certificate serve TLS 1.2 RSA key exchange, which Chrome has refused without it since version 124. |
+| Leaf extended key usage | `serverAuth` (+ `clientAuth` with `--client-auth`) | Publicly trusted certificates issued from 2027-03-15 must be serverAuth only (Chrome Root Program policy 1.8). |
+| Leaf basic constraints | `CA:FALSE`, critical | Optional for a leaf, but stated explicitly so no reader of the certificate has to infer it; BR 7.1.2.7.8 requires it critical when present. |
+| Key identifiers | SHA-256 of the public key, truncated to 160 bits | RFC 7093 method 1.  The leaf carries an authority key identifier, which Python 3.13's strict verification requires, and no subject key identifier (BR 7.1.2.7.6). |
+| CA basic constraints | `CA:TRUE, pathlen:0` | This CA signs end-entity certificates only.  The BR root profile (7.1.2.1) says a root SHOULD NOT carry a path length; for a throwaway root that never delegates, the tighter limit is worth the deviation. |
 | CA name constraints | the server certificate's names | A trusted test root can vouch only for what it was made for.  A name type the server does not use is excluded entirely, as the CA/Browser Forum requires of a technically constrained CA (BR 7.1.2.10.8). |
 
 ### On RSA key size and quantum resistance
@@ -233,7 +242,7 @@ Options:
           Possible values:
           - ecdsa-p256: NIST P-256, signed with SHA-256
           - ecdsa-p384: NIST P-384, signed with SHA-384
-          - ed25519:    Edwards-curve DSA, no separate digest
+          - ed25519:    Edwards-curve DSA, no separate digest; not accepted by browsers
           - rsa:        RSA at --rsa-bits, signed with SHA-256
           - ml-dsa-44:  ML-DSA-44, post-quantum; TLS 1.3 only, not yet in browsers by default
           - ml-dsa-65:  ML-DSA-65, post-quantum; TLS 1.3 only, not yet in browsers by default
