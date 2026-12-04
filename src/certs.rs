@@ -8,16 +8,16 @@
 // file in the root directory of this project.
 // SPDX-License-Identifier: MIT
 
-use crate::cli::Args;
-use crate::identity::{Identity, SanEntry};
+use crate::identity::SanEntry;
 use crate::keys::{KeyAlg, KeyConfig, sig_digest};
+use crate::spec::{CaSpec, ServerSpec, Subject};
 use openssl::{
     asn1::{Asn1Integer, Asn1Time},
     bn::{BigNum, MsbOption},
     error::ErrorStack,
     pkey::{PKey, Private},
     stack::Stack,
-    x509::{X509, X509Builder, X509Extension, X509NameBuilder, X509Req, X509ReqBuilder},
+    x509::{X509, X509Builder, X509Extension, X509Name, X509NameBuilder, X509Req, X509ReqBuilder},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -56,9 +56,6 @@ pub(crate) fn random_serial() -> Result<Asn1Integer, ErrorStack> {
     serial.to_asn1_integer()
 }
 
-/// Default CA common name.  Not a host name: the CA never identifies a service.
-pub(crate) const DEFAULT_CA_COMMON_NAME: &str = "self-signed-cert local CA";
-
 /// Build the subjectAltName extension for a set of names
 pub(crate) fn build_san_extension(
     sans: &[SanEntry],
@@ -74,32 +71,33 @@ pub(crate) fn build_san_extension(
     ext.build(ctx)
 }
 
+/// Encode a subject as an X.509 name
+fn build_name(subject: &Subject) -> Result<X509Name, ErrorStack> {
+    let attributes = [
+        ("C", &subject.country),
+        ("ST", &subject.state),
+        ("L", &subject.locality),
+        ("O", &subject.organization),
+        ("CN", &subject.common_name),
+    ];
+
+    let mut builder = X509NameBuilder::new()?;
+    for (field, value) in attributes {
+        if let Some(text) = value {
+            builder.append_entry_by_text(field, text)?;
+        }
+    }
+    Ok(builder.build())
+}
+
 /// Create root CA certificate, given root CA private key
 pub(crate) fn create_root_ca_certificate(
-    args: &Args,
+    ca: &CaSpec,
     key_cfg: &KeyConfig,
     base_time: i64,
     pkey: &PKey<Private>,
 ) -> Result<X509, ErrorStack> {
-    // Build the subject and issuer names.
-    let mut name_builder = X509NameBuilder::new()?;
-    name_builder.append_entry_by_text("C", &args.ca_country)?;
-    if let Some(txt) = args.ca_state.clone() {
-        name_builder.append_entry_by_text("ST", &txt)?;
-    }
-    if let Some(txt) = args.ca_city.clone() {
-        name_builder.append_entry_by_text("L", &txt)?;
-    }
-    if let Some(txt) = args.ca_org.clone() {
-        name_builder.append_entry_by_text("O", &txt)?;
-    }
-    name_builder.append_entry_by_text(
-        "CN",
-        args.ca_common_name
-            .as_deref()
-            .unwrap_or(DEFAULT_CA_COMMON_NAME),
-    )?;
-    let name = name_builder.build();
+    let name = build_name(&ca.subject)?;
 
     // Build base certificate settings
     let mut builder = X509Builder::new()?;
@@ -109,7 +107,7 @@ pub(crate) fn create_root_ca_certificate(
     builder.set_pubkey(pkey)?;
 
     // Set validity times for the certificate.
-    let (not_before, not_after) = validity_window(base_time, args.ca_expire)?;
+    let (not_before, not_after) = validity_window(base_time, ca.days)?;
     builder.set_not_before(&not_before)?;
     builder.set_not_after(&not_after)?;
 
@@ -158,8 +156,7 @@ pub(crate) fn create_root_ca_certificate(
 
 /// Generate TLS server cert signing request
 pub(crate) fn generate_web_server_csr(
-    args: &Args,
-    identity: &Identity,
+    server: &ServerSpec,
     key_cfg: &KeyConfig,
     server_key: &PKey<Private>,
 ) -> Result<X509Req, ErrorStack> {
@@ -167,30 +164,14 @@ pub(crate) fn generate_web_server_csr(
     let mut req_builder = X509ReqBuilder::new()?;
     req_builder.set_pubkey(server_key)?;
 
-    // Build the subject name.
-    let mut name_builder = X509NameBuilder::new()?;
-    name_builder.append_entry_by_text("C", &args.srv_country)?;
-    if let Some(txt) = args.srv_state.clone() {
-        name_builder.append_entry_by_text("ST", &txt)?;
-    }
-    if let Some(txt) = args.srv_city.clone() {
-        name_builder.append_entry_by_text("L", &txt)?;
-    }
-    if let Some(txt) = args.srv_org.clone() {
-        name_builder.append_entry_by_text("O", &txt)?;
-    }
-    if let Some(common_name) = &identity.common_name {
-        name_builder.append_entry_by_text("CN", common_name)?;
-    }
-    let name = name_builder.build();
-
+    let name = build_name(&server.subject)?;
     req_builder.set_subject_name(&name)?;
 
     // Request the subject alternative names.  Without this the CSR carries no
     // identity at all, making it useless to anyone re-signing it elsewhere.
     let mut extensions: Stack<X509Extension> = Stack::new()?;
     extensions.push(build_san_extension(
-        &identity.sans,
+        &server.sans,
         &req_builder.x509v3_context(None),
     )?)?;
     req_builder.add_extensions(&extensions)?;
@@ -205,8 +186,7 @@ pub(crate) fn generate_web_server_csr(
 
 /// Root CA signs TLS server's cert request, creating final server cert
 pub(crate) fn sign_server_csr(
-    args: &Args,
-    identity: &Identity,
+    server: &ServerSpec,
     key_cfg: &KeyConfig,
     base_time: i64,
     server_csr: &X509Req,
@@ -227,7 +207,7 @@ pub(crate) fn sign_server_csr(
     builder.set_serial_number(&serial)?;
 
     // Set validity, from the same base instant as the CA
-    let (not_before, not_after) = validity_window(base_time, args.srv_expire)?;
+    let (not_before, not_after) = validity_window(base_time, server.days)?;
     builder.set_not_before(&not_before)?;
     builder.set_not_after(&not_after)?;
 
@@ -266,7 +246,7 @@ pub(crate) fn sign_server_csr(
 
     // Extension: subjectAltName
     builder.append_extension(build_san_extension(
-        &identity.sans,
+        &server.sans,
         &builder.x509v3_context(Some(ca_cert), None),
     )?)?;
 

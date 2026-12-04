@@ -9,8 +9,11 @@
 // SPDX-License-Identifier: MIT
 
 use crate::error::AppError;
-use crate::keys::{KeyAlg, parse_rsa_bits};
+use crate::identity::resolve_identity;
+use crate::keys::{KeyAlg, parse_rsa_bits, resolve_key_config};
+use crate::spec::{CaSpec, OutputSpec, ServerSpec, Settings, Subject};
 use clap::Parser;
+use std::path::PathBuf;
 
 /// Apple platforms reject a TLS server certificate issued on or after
 /// 2019-07-01 whose validity exceeds 825 days, even under a privately added
@@ -158,34 +161,6 @@ pub(crate) struct Args {
     pub(crate) expire: Option<u32>,
 }
 
-/// Process CLI args that assign two settings simultaneously
-pub(crate) fn swizzle_args(args: &mut Args) {
-    if let Some(txt) = &args.common_name {
-        args.ca_common_name = Some(txt.clone());
-        args.srv_common_name = Some(txt.clone());
-    }
-    if let Some(txt) = &args.org {
-        args.ca_org = Some(txt.clone());
-        args.srv_org = Some(txt.clone());
-    }
-    if let Some(txt) = &args.country {
-        args.ca_country = txt.clone();
-        args.srv_country = txt.clone();
-    }
-    if let Some(txt) = &args.state {
-        args.ca_state = Some(txt.clone());
-        args.srv_state = Some(txt.clone());
-    }
-    if let Some(txt) = &args.city {
-        args.ca_city = Some(txt.clone());
-        args.srv_city = Some(txt.clone());
-    }
-    if let Some(val) = &args.expire {
-        args.ca_expire = *val;
-        args.srv_expire = *val;
-    }
-}
-
 /// Upper bounds on the distinguished-name attributes this tool emits, from
 /// RFC 5280 Appendix A.  OpenSSL enforces them inside `append_entry_by_text`,
 /// but only as a raw ASN.1 error naming no flag, so check them up front.
@@ -241,10 +216,10 @@ pub(crate) fn check_output_name(flag: &str, value: &str) -> Result<(), AppError>
 
 /// Validate every user-supplied name.
 ///
-/// Deliberately called *before* `swizzle_args`, so an error names the flag the
-/// user actually typed rather than the `--srv-*` / `--ca-*` pair it expands
-/// into.
-pub(crate) fn validate_args(args: &Args) -> Result<(), AppError> {
+/// Deliberately run on the raw arguments, *before* shared flags are expanded,
+/// so an error names the flag the user actually typed rather than the
+/// `--srv-*` / `--ca-*` pair it expands into.
+fn validate_args(args: &Args) -> Result<(), AppError> {
     let optional = [
         ("--common-name", &args.common_name, UB_COMMON_NAME),
         ("--country", &args.country, UB_COUNTRY),
@@ -286,23 +261,99 @@ pub(crate) fn validate_args(args: &Args) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Default CA common name.  Not a host name: the CA never identifies a service.
+const DEFAULT_CA_COMMON_NAME: &str = "self-signed-cert local CA";
+
+/// A per-certificate value, overridden by its shared counterpart.
+///
+/// The shared flags (`--org`, `--city`, ...) take precedence over the
+/// `--ca-*` / `--srv-*` ones, as they always have: a `--ca-country` default of
+/// `US` is indistinguishable from one typed by the user, so the shared flag is
+/// the only one whose presence is known for certain.
+fn shared_or(shared: Option<&String>, specific: Option<&String>) -> Option<String> {
+    shared.or(specific).cloned()
+}
+
+/// An output file name; the empty string suppresses the file
+fn output_name(value: String) -> Option<String> {
+    (!value.is_empty()).then_some(value)
+}
+
+impl Args {
+    /// Validate the arguments and resolve them into the settings for one run
+    pub(crate) fn resolve(self) -> Result<Settings, AppError> {
+        validate_args(&self)?;
+        let key = resolve_key_config(self.key_alg, self.rsa_bits).map_err(AppError::Config)?;
+
+        let identity = resolve_identity(
+            &self.san,
+            shared_or(self.common_name.as_ref(), self.srv_common_name.as_ref()).as_deref(),
+        );
+
+        let ca = CaSpec {
+            subject: Subject {
+                country: Some(self.country.clone().unwrap_or(self.ca_country)),
+                state: shared_or(self.state.as_ref(), self.ca_state.as_ref()),
+                locality: shared_or(self.city.as_ref(), self.ca_city.as_ref()),
+                organization: shared_or(self.org.as_ref(), self.ca_org.as_ref()),
+                common_name: Some(
+                    shared_or(self.common_name.as_ref(), self.ca_common_name.as_ref())
+                        .unwrap_or_else(|| String::from(DEFAULT_CA_COMMON_NAME)),
+                ),
+            },
+            days: self.expire.unwrap_or(self.ca_expire),
+        };
+
+        let server = ServerSpec {
+            subject: Subject {
+                country: Some(self.country.unwrap_or(self.srv_country)),
+                state: shared_or(self.state.as_ref(), self.srv_state.as_ref()),
+                locality: shared_or(self.city.as_ref(), self.srv_city.as_ref()),
+                organization: shared_or(self.org.as_ref(), self.srv_org.as_ref()),
+                common_name: identity.common_name,
+            },
+            sans: identity.sans,
+            days: self.expire.unwrap_or(self.srv_expire),
+        };
+
+        let output = OutputSpec {
+            dir: PathBuf::from(self.out_dir),
+            zip: self.out_zip,
+            force: self.force,
+            quiet: self.quiet,
+            ca_key: output_name(self.ca_key_out),
+            ca_cert: output_name(self.ca_cert_out),
+            server_key: output_name(self.key_out),
+            csr: self.csr_out.and_then(output_name),
+            server_cert: output_name(self.cert_out),
+        };
+
+        Ok(Settings {
+            key,
+            ca,
+            server,
+            output,
+        })
+    }
+}
+
 /// Warn about validity periods that produce certificates clients will reject
-pub(crate) fn warn_about_validity(args: &Args) {
-    if args.srv_expire > MAX_LEAF_DAYS {
+pub(crate) fn warn_about_validity(settings: &Settings) {
+    let server_days = settings.server.days;
+    let ca_days = settings.ca.days;
+    if server_days > MAX_LEAF_DAYS {
         eprintln!(
-            "warning: server cert validity of {} days exceeds {MAX_LEAF_DAYS} days; \
+            "warning: server cert validity of {server_days} days exceeds {MAX_LEAF_DAYS} days; \
              Apple platforms reject privately-rooted TLS server certificates \
-             beyond that limit",
-            args.srv_expire
+             beyond that limit"
         );
     }
     // Strictly greater: equal day counts now yield an identical notAfter, so
     // the leaf does not outlive the CA -- and is useless past that point anyway.
-    if args.srv_expire > args.ca_expire {
+    if server_days > ca_days {
         eprintln!(
-            "warning: server cert ({} days) outlives the CA ({} days); \
-             the chain will stop verifying when the CA expires",
-            args.srv_expire, args.ca_expire
+            "warning: server cert ({server_days} days) outlives the CA ({ca_days} days); \
+             the chain will stop verifying when the CA expires"
         );
     }
 }

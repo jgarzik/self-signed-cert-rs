@@ -9,7 +9,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::error::AppError;
-use crate::identity::{Identity, SanEntry};
+use crate::identity::SanEntry;
 use crate::keys::KeyConfig;
 use openssl::x509::X509;
 use std::fs::OpenOptions;
@@ -144,18 +144,18 @@ pub(crate) fn write_outputs(outputs: &[FileOutput], force: bool) -> Result<(), A
     Ok(())
 }
 
+/// Queue one generated artifact for writing; `None` suppresses it
 pub(crate) fn push_output(
     outputs: &mut Vec<FileOutput>,
     base_path: &Path,
-    filename: &str,
+    filename: Option<&str>,
     label: &'static str,
     contents: &[u8],
     is_key: bool,
 ) {
-    // if user zeroed filename, do not emit
-    if filename.is_empty() {
+    let Some(filename) = filename else {
         return;
-    }
+    };
 
     outputs.push(FileOutput {
         path: base_path.join(filename),
@@ -173,7 +173,7 @@ pub(crate) fn push_output(
 pub(crate) fn print_summary(
     outputs: &[FileOutput],
     key_cfg: &KeyConfig,
-    identity: &Identity,
+    sans: &[SanEntry],
     ca_cert: &X509,
     server_cert: &X509,
     out_dir: &Path,
@@ -196,8 +196,7 @@ pub(crate) fn print_summary(
         );
     }
 
-    let names: Vec<String> = identity
-        .sans
+    let names: Vec<String> = sans
         .iter()
         .map(|entry| match entry {
             SanEntry::Dns(name) => format!("DNS:{name}"),

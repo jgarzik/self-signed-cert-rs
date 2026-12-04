@@ -8,7 +8,6 @@
 // file in the root directory of this project.
 // SPDX-License-Identifier: MIT
 
-use crate::cli::Args;
 use clap::ValueEnum;
 use openssl::{
     ec::{Asn1Flag, EcGroup, EcKey},
@@ -74,14 +73,17 @@ pub(crate) fn parse_rsa_bits(s: &str) -> Result<u32, String> {
 ///
 /// `--rsa-bits` on its own selects RSA, so scripts predating `--key-alg`
 /// keep working unchanged.
-pub(crate) fn resolve_key_config(args: &Args) -> Result<KeyConfig, String> {
-    let alg = match (args.key_alg, args.rsa_bits) {
+pub(crate) fn resolve_key_config(
+    key_alg: Option<KeyAlg>,
+    rsa_bits: Option<u32>,
+) -> Result<KeyConfig, String> {
+    let alg = match (key_alg, rsa_bits) {
         (Some(alg), _) => alg,
         (None, Some(_)) => KeyAlg::Rsa,
         (None, None) => KeyAlg::EcdsaP256,
     };
 
-    if args.rsa_bits.is_some() && alg != KeyAlg::Rsa {
+    if rsa_bits.is_some() && alg != KeyAlg::Rsa {
         return Err(String::from(
             "--rsa-bits applies only to RSA keys; drop it or pass --key-alg rsa",
         ));
@@ -89,7 +91,7 @@ pub(crate) fn resolve_key_config(args: &Args) -> Result<KeyConfig, String> {
 
     Ok(KeyConfig {
         alg,
-        rsa_bits: args.rsa_bits.unwrap_or(DEFAULT_RSA_BITS),
+        rsa_bits: rsa_bits.unwrap_or(DEFAULT_RSA_BITS),
     })
 }
 
