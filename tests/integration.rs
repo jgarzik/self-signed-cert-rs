@@ -3649,3 +3649,40 @@ fn test_ml_dsa_openssl_cli_when_supported() {
         assert!(get_key_text(&dir.path().join("server-key.pem")).contains("ML-DSA"));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Review fixes
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_server_subject_must_differ_from_root() {
+    // Shared flags can give both certificates the same subject.  A
+    // certificate whose subject equals its issuer's reads as self-issued
+    // (RFC 5280 3.2, 6.1), and OpenSSL rejects the leaf as "self-signed".
+    let (_dir, output) =
+        run_cert_generator(&["--common-name", "foo.test", "--org", "X", "--country", "US"]);
+    assert!(
+        !output.status.success(),
+        "identical subjects must be refused"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--srv-common-name"),
+        "should say how to tell the CA apart, got: {stderr}"
+    );
+
+    // Telling the CA apart works, and OpenSSL verifies the chain
+    let dir = generate_ok(&[
+        "--srv-common-name",
+        "foo.test",
+        "--org",
+        "X",
+        "--country",
+        "US",
+    ]);
+    assert!(verify_hostname(
+        &dir.path().join("ca-cert.pem"),
+        &dir.path().join("server-cert.pem"),
+        "foo.test"
+    ));
+}

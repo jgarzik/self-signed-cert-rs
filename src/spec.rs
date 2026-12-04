@@ -24,6 +24,7 @@ use std::path::PathBuf;
 ///
 /// `None` omits the attribute.  Attributes are emitted in the order the
 /// fields are declared, which is the conventional C, ST, L, O, CN order.
+#[derive(PartialEq, Eq)]
 pub(crate) struct Subject {
     pub(crate) country: Option<String>,
     pub(crate) state: Option<String>,

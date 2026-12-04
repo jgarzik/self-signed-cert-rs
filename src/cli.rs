@@ -439,6 +439,18 @@ impl Args {
             days: self.expire.unwrap_or(self.srv_expire),
         };
 
+        // A certificate whose subject equals its issuer's is self-issued
+        // (RFC 5280 3.2, 6.1): path builders take the leaf for a CA
+        // certificate, and OpenSSL rejects it as "self-signed".  Shared
+        // flags can produce this, so refuse rather than emit it.
+        if server.subject == ca.subject {
+            return Err(AppError::Config(String::from(
+                "the server and root CA certificates would have identical subjects, \
+                 which makes the server certificate look self-signed; name the server \
+                 with --srv-common-name rather than --common-name, which names both",
+            )));
+        }
+
         let output = OutputSpec {
             dir: PathBuf::from(self.out_dir),
             zip: self.out_zip,
