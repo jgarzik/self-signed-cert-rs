@@ -2811,3 +2811,61 @@ fn test_leaf_extension_profile() {
         expected
     );
 }
+
+/// A certificate's validity period in seconds, counted inclusively.
+///
+/// RFC 5280 4.1.2.5 defines the period as running from notBefore *through*
+/// notAfter, and the CA/Browser Forum baseline requirements (1.6, 6.3.2)
+/// count it the same way, so a period of exactly N days is N*86400 - 1
+/// seconds from notBefore to notAfter.
+fn validity_seconds(path: &std::path::Path) -> i64 {
+    let der = cert_der(path);
+    let (_, cert) = x509_parser::parse_x509_certificate(&der).expect("certificate should parse");
+    let validity = cert.validity();
+    validity.not_after.timestamp() - validity.not_before.timestamp() + 1
+}
+
+#[test]
+fn test_validity_period_is_exactly_requested_days() {
+    for (args, ca_days, leaf_days) in [
+        (&[][..], 3650, 397),
+        (&["--srv-expire", "30", "--ca-expire", "60"][..], 60, 30),
+    ] {
+        let dir = generate_ok(args);
+        assert_eq!(
+            validity_seconds(&dir.path().join("ca-cert.pem")),
+            ca_days * 86_400,
+            "root CA validity with {args:?} should be exactly {ca_days} days"
+        );
+        assert_eq!(
+            validity_seconds(&dir.path().join("server-cert.pem")),
+            leaf_days * 86_400,
+            "server cert validity with {args:?} should be exactly {leaf_days} days"
+        );
+    }
+}
+
+#[test]
+fn test_825_days_fits_apple_limit() {
+    // Apple trustd (Security-61901.80.25, SecPolicyServer.c,
+    // check_other_trust_ssl_validity_maximums) rejects a privately-rooted
+    // leaf when notAfter - notBefore > 825 days + 3600 s.
+    let dir = generate_ok(&["--srv-expire", "825"]);
+    let span = validity_seconds(&dir.path().join("server-cert.pem")) - 1;
+    assert!(
+        span <= 825 * 86_400 + 3600,
+        "notAfter - notBefore = {span}s exceeds Apple's limit"
+    );
+}
+
+#[test]
+fn test_zero_day_validity_rejected() {
+    for flag in ["--expire", "--srv-expire", "--ca-expire"] {
+        let (_temp_dir, output) = run_cert_generator(&[flag, "0"]);
+        assert!(
+            !output.status.success(),
+            "{flag} 0 would produce a certificate that is never valid"
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+    }
+}

@@ -108,7 +108,7 @@ pub(crate) struct Args {
     pub(crate) srv_org: Option<String>,
 
     /// Server cert: days until expiration
-    #[arg(long, default_value_t = 397)]
+    #[arg(long, default_value_t = 397, value_parser = parse_days)]
     pub(crate) srv_expire: u32,
 
     /// CA cert: common name, at most 64 characters
@@ -133,7 +133,7 @@ pub(crate) struct Args {
     pub(crate) ca_org: Option<String>,
 
     /// CA cert: days until expiration
-    #[arg(long, default_value_t = 3650)]
+    #[arg(long, default_value_t = 3650, value_parser = parse_days)]
     pub(crate) ca_expire: u32,
 
     /// common name: Default set for both CA and server certs.
@@ -157,8 +157,18 @@ pub(crate) struct Args {
     pub(crate) org: Option<String>,
 
     /// expire days:  Default set for both CA and server certs.
-    #[arg(long)]
+    #[arg(long, value_parser = parse_days)]
     pub(crate) expire: Option<u32>,
+}
+
+/// Parse a validity period in days.  Zero would make a certificate that is
+/// never valid, so it is refused rather than silently emitted.
+fn parse_days(s: &str) -> Result<u32, String> {
+    match s.parse::<u32>() {
+        Ok(0) => Err(String::from("must be at least 1 day")),
+        Ok(days) => Ok(days),
+        Err(e) => Err(format!("'{s}' is not a valid number of days: {e}")),
+    }
 }
 
 /// Upper bounds on the distinguished-name attributes this tool emits, from

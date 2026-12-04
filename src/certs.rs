@@ -35,14 +35,22 @@ pub(crate) fn unix_now() -> i64 {
 
 /// The validity window for a certificate, as (`notBefore`, `notAfter`).
 ///
+/// The period is exactly `days` long, backdating included.  RFC 5280 4.1.2.5
+/// defines it as running from `notBefore` *through* `notAfter`, and CA/Browser
+/// Forum baseline requirements 6.3.2 count it the same way, so `notAfter`
+/// lands one second short of `days * 86400` after `notBefore`.  Counting the
+/// backdate inside the period, rather than adding it on top, keeps a
+/// requested limit such as Apple's 825 days a true upper bound.
+///
 /// Both bounds come from a single `base` timestamp read once per run, so two
 /// certificates asked for the same number of days get byte-identical times
 /// rather than whatever two independent clock reads happened to produce.
 /// `Asn1Time::days_from_now` cannot express a time in the past, so the
 /// backdated `notBefore` goes through the Unix epoch instead.
 pub(crate) fn validity_window(base: i64, days: u32) -> Result<(Asn1Time, Asn1Time), ErrorStack> {
-    let not_before = Asn1Time::from_unix(base - CLOCK_SKEW_SECS)?;
-    let not_after = Asn1Time::from_unix(base + i64::from(days) * 86_400)?;
+    let start = base - CLOCK_SKEW_SECS;
+    let not_before = Asn1Time::from_unix(start)?;
+    let not_after = Asn1Time::from_unix(start + i64::from(days) * 86_400 - 1)?;
     Ok((not_before, not_after))
 }
 
