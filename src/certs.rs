@@ -64,12 +64,20 @@ pub(crate) fn random_serial() -> Result<Asn1Integer, ErrorStack> {
     serial.to_asn1_integer()
 }
 
-/// Build the subjectAltName extension for a set of names
+/// Build the subjectAltName extension for the server certificate.
+///
+/// RFC 5280 4.2.1.6: when the subject is empty the SAN carries the whole
+/// identity and MUST be marked critical; otherwise it MUST NOT be (CA/Browser
+/// Forum BR 7.1.2.7.12).
 pub(crate) fn build_san_extension(
-    sans: &[SanEntry],
+    server: &ServerSpec,
     ctx: &openssl::x509::X509v3Context<'_>,
 ) -> Result<X509Extension, ErrorStack> {
     let mut ext = openssl::x509::extension::SubjectAlternativeName::new();
+    if server.subject.is_empty() {
+        ext.critical();
+    }
+    let sans = &server.sans;
     for entry in sans {
         match entry {
             SanEntry::Dns(name) => ext.dns(name),
@@ -179,7 +187,7 @@ pub(crate) fn generate_web_server_csr(
     // identity at all, making it useless to anyone re-signing it elsewhere.
     let mut extensions: Stack<X509Extension> = Stack::new()?;
     extensions.push(build_san_extension(
-        &server.sans,
+        server,
         &req_builder.x509v3_context(None),
     )?)?;
     req_builder.add_extensions(&extensions)?;
@@ -258,7 +266,7 @@ pub(crate) fn sign_server_csr(
 
     // Extension: subjectAltName
     builder.append_extension(build_san_extension(
-        &server.sans,
+        server,
         &builder.x509v3_context(Some(ca_cert), None),
     )?)?;
 

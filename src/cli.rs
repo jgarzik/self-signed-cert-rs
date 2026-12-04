@@ -92,8 +92,11 @@ pub(crate) struct Args {
     pub(crate) srv_common_name: Option<String>,
 
     /// Server cert: country code
-    #[arg(long, default_value = "US")]
-    pub(crate) srv_country: String,
+    ///
+    /// Omitted by default: a server certificate identifies a host, which the
+    /// subject alternative name already names.
+    #[arg(long)]
+    pub(crate) srv_country: Option<String>,
 
     /// Server cert: state or province
     #[arg(long)]
@@ -128,7 +131,7 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) ca_city: Option<String>,
 
-    /// CA cert: organization
+    /// CA cert: organization [default: self-signed-cert]
     #[arg(long)]
     pub(crate) ca_org: Option<String>,
 
@@ -244,6 +247,7 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
         ("--ca-state", &args.ca_state, UB_STATE_NAME),
         ("--ca-city", &args.ca_city, UB_LOCALITY_NAME),
         ("--ca-org", &args.ca_org, UB_ORGANIZATION_NAME),
+        ("--srv-country", &args.srv_country, UB_COUNTRY),
     ];
     for (flag, value, max) in optional {
         if let Some(text) = value {
@@ -251,7 +255,6 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
         }
     }
 
-    check_dn_field("--srv-country", &args.srv_country, UB_COUNTRY)?;
     check_dn_field("--ca-country", &args.ca_country, UB_COUNTRY)?;
 
     for value in &args.san {
@@ -273,6 +276,10 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
 
 /// Default CA common name.  Not a host name: the CA never identifies a service.
 const DEFAULT_CA_COMMON_NAME: &str = "self-signed-cert local CA";
+
+/// Default CA organization.  CA/Browser Forum BR 7.1.2.10.2 requires a CA
+/// subject to carry countryName, organizationName and commonName.
+const DEFAULT_CA_ORGANIZATION: &str = "self-signed-cert";
 
 /// A per-certificate value, overridden by its shared counterpart.
 ///
@@ -305,7 +312,10 @@ impl Args {
                 country: Some(self.country.clone().unwrap_or(self.ca_country)),
                 state: shared_or(self.state.as_ref(), self.ca_state.as_ref()),
                 locality: shared_or(self.city.as_ref(), self.ca_city.as_ref()),
-                organization: shared_or(self.org.as_ref(), self.ca_org.as_ref()),
+                organization: Some(
+                    shared_or(self.org.as_ref(), self.ca_org.as_ref())
+                        .unwrap_or_else(|| String::from(DEFAULT_CA_ORGANIZATION)),
+                ),
                 common_name: Some(
                     shared_or(self.common_name.as_ref(), self.ca_common_name.as_ref())
                         .unwrap_or_else(|| String::from(DEFAULT_CA_COMMON_NAME)),
@@ -316,7 +326,9 @@ impl Args {
 
         let server = ServerSpec {
             subject: Subject {
-                country: Some(self.country.unwrap_or(self.srv_country)),
+                // CA/Browser Forum BR 7.1.2.7.2: a domain-validated subject
+                // needs nothing beyond the common name, so add no defaults.
+                country: shared_or(self.country.as_ref(), self.srv_country.as_ref()),
                 state: shared_or(self.state.as_ref(), self.srv_state.as_ref()),
                 locality: shared_or(self.city.as_ref(), self.srv_city.as_ref()),
                 organization: shared_or(self.org.as_ref(), self.srv_org.as_ref()),

@@ -233,7 +233,7 @@ Options:
       --srv-country <SRV_COUNTRY>
           Server cert: country code
           
-          [default: US]
+          Omitted by default: a server certificate identifies a host, which the subject alternative name already names.
 
       --srv-state <SRV_STATE>
           Server cert: state or province
@@ -264,7 +264,7 @@ Options:
           CA cert: city or locality
 
       --ca-org <CA_ORG>
-          CA cert: organization
+          CA cert: organization [default: self-signed-cert]
 
       --ca-expire <CA_EXPIRE>
           CA cert: days until expiration

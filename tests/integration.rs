@@ -2198,10 +2198,18 @@ fn test_long_derived_cn_omitted() {
         !subject.contains("CN="),
         "Over-long derived common name should be omitted, got: {subject}"
     );
+    // The server subject is CN-only by default, so dropping the CN empties
+    // it.  RFC 5280 4.2.1.6: with an empty subject, the SAN carries the
+    // whole identity and MUST be critical.
     assert!(
-        subject.contains("C=US"),
-        "The rest of the subject should survive, got: {subject}"
+        subject_attributes(&cert).is_empty(),
+        "Subject should be empty, got: {subject}"
     );
+    assert!(
+        extension_profile(&cert).contains(&(String::from("subjectAltName"), true)),
+        "An empty subject requires a critical subjectAltName"
+    );
+    webpki_verify(temp_dir.path(), &host).expect("webpki should accept the empty-subject leaf");
 
     assert!(
         verify_hostname(&temp_dir.path().join("ca-cert.pem"), &cert, &host),
@@ -2897,6 +2905,131 @@ fn test_x509_strict_accepts_every_key_alg() {
             output.status.success(),
             "openssl verify -x509_strict rejected a {alg} chain: {}",
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Short names for the distinguished-name attributes this tool emits
+fn attribute_short_name(oid: &str) -> &str {
+    match oid {
+        "2.5.4.3" => "CN",
+        "2.5.4.6" => "C",
+        "2.5.4.7" => "L",
+        "2.5.4.8" => "ST",
+        "2.5.4.10" => "O",
+        other => other,
+    }
+}
+
+/// A certificate's subject as `(attribute, value)` pairs, in encoded order
+fn subject_attributes(path: &std::path::Path) -> Vec<(String, String)> {
+    let der = cert_der(path);
+    let (_, cert) = x509_parser::parse_x509_certificate(&der).expect("certificate should parse");
+    cert.subject()
+        .iter_attributes()
+        .map(|attr| {
+            (
+                attribute_short_name(&attr.attr_type().to_id_string()).to_string(),
+                attr.as_str()
+                    .expect("attribute should be a string")
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+fn attrs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| (String::from(*k), String::from(*v)))
+        .collect()
+}
+
+#[test]
+fn test_root_subject_defaults() {
+    // CA/Browser Forum BR 7.1.2.10.2: a CA subject MUST carry countryName,
+    // organizationName and commonName.
+    let dir = generate_ok(&[]);
+    assert_eq!(
+        subject_attributes(&dir.path().join("ca-cert.pem")),
+        attrs(&[
+            ("C", "US"),
+            ("O", "self-signed-cert"),
+            ("CN", "self-signed-cert local CA"),
+        ])
+    );
+}
+
+#[test]
+fn test_leaf_subject_default_is_common_name_only() {
+    // CA/Browser Forum BR 7.1.2.7.2 (domain validated): no attribute other
+    // than countryName and commonName, and the common name must repeat a SAN.
+    let dir = generate_ok(&[]);
+    assert_eq!(
+        subject_attributes(&dir.path().join("server-cert.pem")),
+        attrs(&[("CN", "localhost")])
+    );
+}
+
+#[test]
+fn test_explicit_subject_fields_still_honoured() {
+    let dir = generate_ok(&[
+        "--srv-country",
+        "DE",
+        "--srv-org",
+        "Acme",
+        "--ca-org",
+        "Acme CA",
+        "--ca-country",
+        "FR",
+    ]);
+    assert_eq!(
+        subject_attributes(&dir.path().join("server-cert.pem")),
+        attrs(&[("C", "DE"), ("O", "Acme"), ("CN", "localhost")])
+    );
+    assert_eq!(
+        subject_attributes(&dir.path().join("ca-cert.pem")),
+        attrs(&[
+            ("C", "FR"),
+            ("O", "Acme CA"),
+            ("CN", "self-signed-cert local CA")
+        ])
+    );
+}
+
+#[test]
+fn test_shared_flags_set_both_subjects() {
+    let dir = generate_ok(&["--country", "NL", "--org", "Shared"]);
+    assert_eq!(
+        subject_attributes(&dir.path().join("server-cert.pem")),
+        attrs(&[("C", "NL"), ("O", "Shared"), ("CN", "localhost")])
+    );
+    assert_eq!(
+        subject_attributes(&dir.path().join("ca-cert.pem")),
+        attrs(&[
+            ("C", "NL"),
+            ("O", "Shared"),
+            ("CN", "self-signed-cert local CA")
+        ])
+    );
+}
+
+#[test]
+fn test_country_is_printable_string() {
+    // RFC 5280 Appendix A: countryName is a PrintableString, never UTF8String
+    let dir = generate_ok(&["--srv-country", "DE"]);
+    for cert in ["ca-cert.pem", "server-cert.pem"] {
+        let der = cert_der(&dir.path().join(cert));
+        let (_, parsed) = x509_parser::parse_x509_certificate(&der).unwrap();
+        let country = parsed
+            .subject()
+            .iter_country()
+            .next()
+            .unwrap_or_else(|| panic!("{cert} should carry a country"));
+        assert_eq!(
+            country.attr_value().tag(),
+            x509_parser::der_parser::asn1_rs::Tag::PrintableString,
+            "{cert}: countryName must be a PrintableString"
         );
     }
 }
