@@ -28,6 +28,17 @@ impl SanEntry {
         }
     }
 
+    /// Whether two entries name the same thing: DNS names compare without
+    /// regard to ASCII case (RFC 4343), addresses by value, so `::0001`
+    /// is `::1`
+    pub(crate) fn same_name(&self, other: &SanEntry) -> bool {
+        match (self, other) {
+            (SanEntry::Dns(a), SanEntry::Dns(b)) => a.eq_ignore_ascii_case(b),
+            (SanEntry::Ip(a), SanEntry::Ip(b)) => a == b,
+            _ => false,
+        }
+    }
+
     /// The form the value takes in the certificate
     pub(crate) fn as_text(&self) -> String {
         match self {
@@ -204,8 +215,9 @@ pub(crate) fn resolve_identity(requested: &[String], common_name: Option<&str>) 
     // user asked for there must also appear among the SANs to have an effect.
     let common_name = if let Some(name) = common_name {
         // Already length-checked by validate_args
-        if !sans.iter().any(|e| e.as_text() == name) {
-            sans.push(SanEntry::parse(name));
+        let entry = SanEntry::parse(name);
+        if !sans.iter().any(|e| e.same_name(&entry)) {
+            sans.push(entry);
         }
         Some(String::from(name))
     } else {

@@ -3686,3 +3686,17 @@ fn test_server_subject_must_differ_from_root() {
         "foo.test"
     ));
 }
+
+#[test]
+fn test_common_name_matching_san_is_not_duplicated() {
+    // DNS names compare case-insensitively, addresses by value
+    for (san, cn, expected) in [
+        ("Foo.test", "foo.test", "DNS:Foo.test"),
+        ("::1", "::0001", "IP Address:0:0:0:0:0:0:0:1"),
+    ] {
+        let dir = generate_ok(&["--san", san, "--common-name", cn]);
+        let text = get_cert_text(&dir.path().join("server-cert.pem"));
+        let sans = extension_value(&text, "Subject Alternative Name");
+        assert_eq!(sans, expected, "--san {san} --common-name {cn}");
+    }
+}
