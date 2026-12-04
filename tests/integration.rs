@@ -3165,3 +3165,52 @@ fn test_ca_common_name_is_free_text() {
             .contains(&(String::from("CN"), String::from("My Test CA")))
     );
 }
+
+#[test]
+fn test_key_identifiers_use_rfc7093_method_1() {
+    // RFC 7093 section 2, method 1: the leftmost 160 bits of the SHA-256
+    // hash of the subjectPublicKey BIT STRING value.  A standard method lets
+    // linters and people recompute the identifier; it is also what Go's
+    // crypto/x509 derives since Go 1.25.
+    const KEY_ID_LEN: usize = 20;
+    for alg in ALL_KEY_ALGS {
+        let dir = generate_ok(&["--key-alg", alg]);
+        let root_der = cert_der(&dir.path().join("ca-cert.pem"));
+        let leaf_der = cert_der(&dir.path().join("server-cert.pem"));
+        let (_, root) = x509_parser::parse_x509_certificate(&root_der).unwrap();
+        let (_, leaf) = x509_parser::parse_x509_certificate(&leaf_der).unwrap();
+
+        let digest = aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA256,
+            &root.public_key().subject_public_key.data,
+        );
+        let expected = &digest.as_ref()[..KEY_ID_LEN];
+
+        let ski = root
+            .extensions()
+            .iter()
+            .find_map(|ext| match ext.parsed_extension() {
+                x509_parser::extensions::ParsedExtension::SubjectKeyIdentifier(id) => Some(id.0),
+                _ => None,
+            })
+            .expect("root should carry a subjectKeyIdentifier");
+        assert_eq!(ski, expected, "{alg}: root SKI should be RFC 7093 method 1");
+
+        for (which, cert) in [("root", &root), ("leaf", &leaf)] {
+            let aki = cert
+                .extensions()
+                .iter()
+                .find_map(|ext| match ext.parsed_extension() {
+                    x509_parser::extensions::ParsedExtension::AuthorityKeyIdentifier(aki) => {
+                        aki.key_identifier.as_ref().map(|id| id.0)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{alg}: {which} should carry an AKI keyIdentifier"));
+            assert_eq!(
+                aki, expected,
+                "{alg}: {which} AKI should equal the root SKI"
+            );
+        }
+    }
+}

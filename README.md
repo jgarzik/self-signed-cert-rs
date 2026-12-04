@@ -23,17 +23,17 @@ zero configuration.
 
 ## Requirements
 
-Building requires a system OpenSSL (1.1.1 or 3.x) and its development
-headers, because the tool links against it via the `openssl` crate.
+Building needs only a Rust toolchain (1.88 or newer) and a C compiler.
+Certificates are built with [rcgen](https://crates.io/crates/rcgen) on
+[aws-lc-rs](https://crates.io/crates/aws-lc-rs), which compiles its crypto
+core from source and links it statically: no system OpenSSL, CMake or NASM
+is involved, and the binary has no runtime library dependency beyond libc.
 
-- Debian/Ubuntu: `apt install libssl-dev pkg-config`
-- Fedora/RHEL: `dnf install openssl-devel`
-- macOS: `brew install openssl@3`
-- Windows: `vcpkg install openssl:x64-windows-static-md`
-
-The integration tests additionally shell out to the `openssl` command line
-tool for validation.  Set `OPENSSL_BIN` if it is not on `PATH` under that
-name — macOS ships LibreSSL, which is not sufficient.
+The integration tests validate the output three independent ways: with
+[rustls-webpki](https://crates.io/crates/rustls-webpki) and a real
+[rustls](https://crates.io/crates/rustls) handshake in-process, and with the
+`openssl` command line tool.  Set `OPENSSL_BIN` if that is not on `PATH`
+under that name — macOS ships LibreSSL, which is not sufficient.
 
 ## Example invocation
 
@@ -47,8 +47,8 @@ wrote 4 files to .:
 
   key algorithm  ECDSA P-256
   server names   DNS:localhost, IP:127.0.0.1, IP:::1
-  server cert    expires Sep 26 05:09:08 2027 GMT
-  root CA        expires Aug 22 05:09:08 2036 GMT
+  server cert    expires 2027-06-21 02:24:32 UTC
+  root CA        expires 2036-12-01 02:24:32 UTC
 ```
 
 The result works out of the box for a local test server reached by name or

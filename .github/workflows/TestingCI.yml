@@ -81,6 +81,8 @@ jobs:
       # NB: no `cargo generate-lockfile` -- that would discard the committed
       # Cargo.lock and leave the pinned dependency set untested.
       - run: cargo fetch --locked
+      # The build needs no OpenSSL; the integration tests use the openssl CLI
+      # as an independent validator, and the system one is LibreSSL.
       - name: Use homebrew OpenSSL for test validation (system openssl is LibreSSL)
         run: echo "OPENSSL_BIN=$(brew --prefix openssl@3)/bin/openssl" >> $GITHUB_ENV
       - run: cargo build --release --locked --verbose
@@ -97,8 +99,6 @@ jobs:
           toolchain: stable
       - run: echo "version=$(rustc --version)" >> $GITHUB_OUTPUT
         id: rust-version
-      - run: echo "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - run: vcpkg install openssl:x64-windows-static-md
       - uses: actions/cache@v4
         with:
           path: ~/.cargo/registry/index
@@ -114,13 +114,14 @@ jobs:
         with:
           path: target
           key: target-${{ github.job }}-${{ steps.rust-version.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+      # The build needs no OpenSSL; the integration tests use the openssl
+      # CLI as an independent validator, and Git for Windows ships one.
       - name: Locate an openssl CLI for test validation
         shell: pwsh
         run: |
           $candidates = @(
-            "$env:VCPKG_ROOT\installed\x64-windows-static-md\tools\openssl\openssl.exe",
             "$env:ProgramFiles\Git\usr\bin\openssl.exe",
-            "C:\Program Files\Git\usr\bin\openssl.exe"
+            "$env:ProgramFiles\Git\mingw64\bin\openssl.exe"
           )
           $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $found) { throw "No openssl CLI found; integration tests cannot validate certificates" }

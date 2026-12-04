@@ -11,10 +11,10 @@
 use crate::error::AppError;
 use crate::identity::SanEntry;
 use crate::keys::KeyConfig;
-use openssl::x509::X509;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use time::OffsetDateTime;
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -177,8 +177,8 @@ pub(crate) fn print_summary(
     outputs: &[FileOutput],
     key_cfg: &KeyConfig,
     sans: &[SanEntry],
-    ca_cert: &X509,
-    server_cert: &X509,
+    ca_expires: OffsetDateTime,
+    server_expires: OffsetDateTime,
     out_dir: &Path,
     out_zip: Option<&str>,
 ) {
@@ -210,6 +210,19 @@ pub(crate) fn print_summary(
     println!();
     println!("  key algorithm  {}", key_cfg.describe());
     println!("  server names   {}", names.join(", "));
-    println!("  server cert    expires {}", server_cert.not_after());
-    println!("  root CA        expires {}", ca_cert.not_after());
+    println!("  server cert    expires {}", format_utc(server_expires));
+    println!("  root CA        expires {}", format_utc(ca_expires));
+}
+
+/// A timestamp as `2027-06-21 05:09:08 UTC`
+fn format_utc(at: OffsetDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second()
+    )
 }

@@ -32,21 +32,6 @@ pub(crate) struct Subject {
     pub(crate) common_name: Option<String>,
 }
 
-impl Subject {
-    /// True when no attribute is present
-    pub(crate) fn is_empty(&self) -> bool {
-        [
-            &self.country,
-            &self.state,
-            &self.locality,
-            &self.organization,
-            &self.common_name,
-        ]
-        .iter()
-        .all(|value| value.is_none())
-    }
-}
-
 /// The root CA certificate
 pub(crate) struct CaSpec {
     pub(crate) subject: Subject,

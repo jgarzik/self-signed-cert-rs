@@ -17,7 +17,8 @@ mod output;
 mod spec;
 
 use crate::certs::{
-    create_root_ca_certificate, generate_web_server_csr, sign_server_csr, unix_now,
+    create_root_ca_certificate, generate_web_server_csr, sign_server_certificate, unix_now,
+    validity_window,
 };
 use crate::cli::{Args, warn_about_validity};
 use crate::error::{AppError, CryptoContext};
@@ -28,6 +29,7 @@ use crate::output::{
 };
 use crate::spec::Settings;
 use clap::Parser;
+use rcgen::Issuer;
 use std::process::ExitCode;
 
 fn run() -> Result<(), AppError> {
@@ -45,16 +47,17 @@ fn run() -> Result<(), AppError> {
 
     // Generate root CA key and certificate (Steps 1 & 2)
     let ca_key = generate_private_key(key_cfg).during("generate the root CA key")?;
-    let ca_cert = create_root_ca_certificate(ca, key_cfg, base_time, &ca_key)
+    let (ca_cert, ca_params) = create_root_ca_certificate(ca, base_time, &ca_key)
         .during("build the root CA certificate")?;
+    let issuer = Issuer::new(ca_params, &ca_key);
 
     // Generate server key and CSR (Steps 3 & 4)
     let server_key = generate_private_key(key_cfg).during("generate the server key")?;
-    let server_csr = generate_web_server_csr(server, key_cfg, &server_key)
+    let server_csr = generate_web_server_csr(server, &server_key)
         .during("build the server certificate request")?;
 
-    // Sign the server CSR with the root CA (Step 5)
-    let server_cert = sign_server_csr(server, key_cfg, base_time, &server_csr, &ca_cert, &ca_key)
+    // Sign the server certificate with the root CA (Step 5)
+    let server_cert = sign_server_certificate(server, key_cfg, base_time, &server_key, &issuer)
         .during("sign the server certificate")?;
 
     let basepath = output.dir.as_path();
@@ -65,9 +68,7 @@ fn run() -> Result<(), AppError> {
         basepath,
         output.ca_key.as_deref(),
         "root CA private key",
-        &ca_key
-            .private_key_to_pem_pkcs8()
-            .during("encode the root CA key")?,
+        ca_key.serialize_pem().as_bytes(),
         true,
     );
 
@@ -76,7 +77,7 @@ fn run() -> Result<(), AppError> {
         basepath,
         output.ca_cert.as_deref(),
         "root CA certificate",
-        &ca_cert.to_pem().during("encode the root CA certificate")?,
+        ca_cert.pem().as_bytes(),
         false,
     );
 
@@ -85,9 +86,7 @@ fn run() -> Result<(), AppError> {
         basepath,
         output.server_key.as_deref(),
         "server private key",
-        &server_key
-            .private_key_to_pem_pkcs8()
-            .during("encode the server key")?,
+        server_key.serialize_pem().as_bytes(),
         true,
     );
 
@@ -96,9 +95,10 @@ fn run() -> Result<(), AppError> {
         basepath,
         output.csr.as_deref(),
         "server cert signing request",
-        &server_csr
-            .to_pem()
-            .during("encode the certificate request")?,
+        server_csr
+            .pem()
+            .during("encode the certificate request")?
+            .as_bytes(),
         false,
     );
 
@@ -107,9 +107,7 @@ fn run() -> Result<(), AppError> {
         basepath,
         output.server_cert.as_deref(),
         "server certificate",
-        &server_cert
-            .to_pem()
-            .during("encode the server certificate")?,
+        server_cert.pem().as_bytes(),
         false,
     );
 
@@ -126,8 +124,12 @@ fn run() -> Result<(), AppError> {
             &outputs,
             key_cfg,
             &server.sans,
-            &ca_cert,
-            &server_cert,
+            validity_window(base_time, ca.days)
+                .during("compute the root CA expiry")?
+                .1,
+            validity_window(base_time, server.days)
+                .during("compute the server certificate expiry")?
+                .1,
             basepath,
             output.zip.as_deref(),
         );

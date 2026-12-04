@@ -8,7 +8,6 @@
 // file in the root directory of this project.
 // SPDX-License-Identifier: MIT
 
-use openssl::error::ErrorStack;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -16,13 +15,13 @@ use std::path::PathBuf;
 ///
 /// The previous `Box<dyn Error>` surfaced through `Termination`, which prints
 /// the Debug representation -- an `Os { code: 17, .. }` struct or a raw
-/// openssl `ErrorStack`, naming neither the step nor the file.
+/// library error, naming neither the step nor the file.
 #[derive(Debug)]
 pub(crate) enum AppError {
     /// Contradictory or invalid command line arguments
     Config(String),
-    /// An openssl operation failed during a named step
-    Crypto(&'static str, ErrorStack),
+    /// Key generation or certificate encoding failed during a named step
+    Crypto(&'static str, rcgen::Error),
     /// A file could not be written
     Io(PathBuf, std::io::Error),
     /// The output already exists and --force was not given
@@ -35,13 +34,7 @@ impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AppError::Config(msg) => write!(f, "{msg}"),
-            AppError::Crypto(step, err) => {
-                write!(f, "could not {step}: ")?;
-                match err.errors().first() {
-                    Some(first) => write!(f, "{first}"),
-                    None => write!(f, "unknown openssl failure"),
-                }
-            }
+            AppError::Crypto(step, err) => write!(f, "could not {step}: {err}"),
             AppError::Io(path, err) => write!(f, "could not write {}: {err}", path.display()),
             AppError::Exists(path) => write!(
                 f,
@@ -58,12 +51,12 @@ impl fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
-/// Attach a step name to an openssl failure
+/// Attach a step name to a key generation or certificate encoding failure
 pub(crate) trait CryptoContext<T> {
     fn during(self, step: &'static str) -> Result<T, AppError>;
 }
 
-impl<T> CryptoContext<T> for Result<T, ErrorStack> {
+impl<T> CryptoContext<T> for Result<T, rcgen::Error> {
     fn during(self, step: &'static str) -> Result<T, AppError> {
         self.map_err(|e| AppError::Crypto(step, e))
     }

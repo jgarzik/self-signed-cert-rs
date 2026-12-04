@@ -8,18 +8,23 @@
 // file in the root directory of this project.
 // SPDX-License-Identifier: MIT
 
+//! Certificate construction.
+//!
+//! This is where the profile -- which extensions each certificate carries,
+//! and with what criticality -- is decided, following CA/Browser Forum
+//! baseline requirements 7.1.2.1 (root CA) and 7.1.2.7 (subscriber) wherever
+//! a private test CA can.  The fields themselves come from `spec`.
+
 use crate::identity::SanEntry;
-use crate::keys::{KeyAlg, KeyConfig, sig_digest};
+use crate::keys::{KeyAlg, KeyConfig};
 use crate::spec::{CaSpec, ServerSpec, Subject};
-use openssl::{
-    asn1::{Asn1Integer, Asn1Time},
-    bn::{BigNum, MsbOption},
-    error::ErrorStack,
-    pkey::{PKey, Private},
-    stack::Stack,
-    x509::{X509, X509Builder, X509Extension, X509Name, X509NameBuilder, X509Req, X509ReqBuilder},
+use rcgen::{
+    BasicConstraints, Certificate, CertificateParams, CertificateSigningRequest, CustomExtension,
+    DistinguishedName, DnType, DnValue, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod,
+    KeyPair, KeyUsagePurpose, SanType, SerialNumber, string::PrintableString,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
+use time::OffsetDateTime;
 
 /// Certificates are backdated by this much so that a client whose clock trails
 /// the generating host still accepts a freshly minted certificate.
@@ -28,14 +33,25 @@ pub(crate) const CLOCK_SKEW_SECS: i64 = 3600;
 /// Seconds in one day of a validity period (BR 1.6: "86,400 seconds")
 const SECS_PER_DAY: i64 = 86_400;
 
-/// Random bits in a serial number.  CA/Browser Forum BR 7.1 requires at least
-/// 64 bits of CSPRNG output; 128 leaves the encoding (at most 17 octets with
-/// the sign byte) inside RFC 5280's 20-octet limit.
-const SERIAL_BITS: i32 = 128;
+/// Random octets in a serial number.  CA/Browser Forum BR 7.1 requires at
+/// least 64 bits of CSPRNG output; 128 bits encode, with the sign octet DER
+/// adds when the top bit is set, in at most 17 octets -- inside RFC 5280
+/// 4.1.2.2's 20-octet limit.
+const SERIAL_LEN: usize = 16;
 
 /// Root CA pathLenConstraint: the root signs end-entity certificates only,
 /// so no intermediate it might sign is ever valid.
-const CA_PATH_LEN: u32 = 0;
+const CA_PATH_LEN: u8 = 0;
+
+/// Length of a key identifier: RFC 7093 method 1 keeps the leftmost 160 bits
+const KEY_ID_LEN: usize = 20;
+
+/// The basicConstraints extension (RFC 5280 4.2.1.9)
+const OID_BASIC_CONSTRAINTS: &[u64] = &[2, 5, 29, 19];
+
+/// basicConstraints for an end entity: an empty SEQUENCE, since cA defaults
+/// to FALSE and DER omits default values
+const BASIC_CONSTRAINTS_END_ENTITY: &[u8] = &[0x30, 0x00];
 
 /// Seconds since the Unix epoch
 pub(crate) fn unix_now() -> i64 {
@@ -55,239 +71,163 @@ pub(crate) fn unix_now() -> i64 {
 /// requested limit such as Apple's 825 days a true upper bound.
 ///
 /// Both bounds come from a single `base` timestamp read once per run, so two
-/// certificates asked for the same number of days get byte-identical times
-/// rather than whatever two independent clock reads happened to produce.
-/// `Asn1Time::days_from_now` cannot express a time in the past, so the
-/// backdated `notBefore` goes through the Unix epoch instead.
-pub(crate) fn validity_window(base: i64, days: u32) -> Result<(Asn1Time, Asn1Time), ErrorStack> {
+/// certificates asked for the same number of days get identical times rather
+/// than whatever two independent clock reads happened to produce.
+pub(crate) fn validity_window(
+    base: i64,
+    days: u32,
+) -> Result<(OffsetDateTime, OffsetDateTime), rcgen::Error> {
     let start = base - CLOCK_SKEW_SECS;
-    let not_before = Asn1Time::from_unix(start)?;
-    let not_after = Asn1Time::from_unix(start + i64::from(days) * SECS_PER_DAY - 1)?;
-    Ok((not_before, not_after))
+    let end = start + i64::from(days) * SECS_PER_DAY - 1;
+    let at = |secs| OffsetDateTime::from_unix_timestamp(secs).map_err(|_| rcgen::Error::Time);
+    Ok((at(start)?, at(end)?))
 }
 
-/// A fresh 128-bit random serial number.
-///
-/// RFC 5280 4.1.2.2 requires a positive integer; CA/Browser Forum baseline
-/// requirement 7.1 requires at least 64 bits of CSPRNG output.
-pub(crate) fn random_serial() -> Result<Asn1Integer, ErrorStack> {
-    let mut serial = BigNum::new()?;
-    serial.rand(SERIAL_BITS, MsbOption::MAYBE_ZERO, false)?;
-    serial.to_asn1_integer()
-}
-
-/// Build the subjectAltName extension for the server certificate.
-///
-/// RFC 5280 4.2.1.6: when the subject is empty the SAN carries the whole
-/// identity and MUST be marked critical; otherwise it MUST NOT be (CA/Browser
-/// Forum BR 7.1.2.7.12).
-pub(crate) fn build_san_extension(
-    server: &ServerSpec,
-    ctx: &openssl::x509::X509v3Context<'_>,
-) -> Result<X509Extension, ErrorStack> {
-    let mut ext = openssl::x509::extension::SubjectAlternativeName::new();
-    if server.subject.is_empty() {
-        ext.critical();
+/// A fresh random serial number: positive, non-zero, `SERIAL_LEN` octets of
+/// CSPRNG output.  The encoder strips leading zero octets and adds a sign
+/// octet as needed, so the DER is always minimal.
+fn random_serial() -> Result<SerialNumber, rcgen::Error> {
+    let mut bytes = [0u8; SERIAL_LEN];
+    // An all-zero draw (probability 2^-128) would encode serial 0, which
+    // RFC 5280 forbids; draw again rather than bias the value.
+    while bytes.iter().all(|b| *b == 0) {
+        aws_lc_rs::rand::fill(&mut bytes).map_err(|_| rcgen::Error::RingUnspecified)?;
     }
-    let sans = &server.sans;
-    for entry in sans {
-        match entry {
-            SanEntry::Dns(name) => ext.dns(name),
-            SanEntry::Ip(ip) => ext.ip(&ip.to_string()),
-        };
-    }
-    ext.build(ctx)
+    Ok(SerialNumber::from_slice(&bytes))
 }
 
-/// Encode a subject as an X.509 name
-fn build_name(subject: &Subject) -> Result<X509Name, ErrorStack> {
-    let attributes = [
-        ("C", &subject.country),
-        ("ST", &subject.state),
-        ("L", &subject.locality),
-        ("O", &subject.organization),
-        ("CN", &subject.common_name),
+/// The key identifier for `key`, by RFC 7093 section 2 method 1: the
+/// leftmost 160 bits of the SHA-256 hash of the subjectPublicKey BIT STRING
+/// value.
+///
+/// rcgen's own derivation hashes the whole `SubjectPublicKeyInfo`, which no
+/// RFC describes; a standard method lets linters and people recompute the
+/// identifier.  Go's crypto/x509 has used this method since Go 1.25.
+fn key_identifier(key: &KeyPair) -> Vec<u8> {
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, key.public_key_raw());
+    digest.as_ref()[..KEY_ID_LEN].to_vec()
+}
+
+/// Encode a subject as an X.509 name, in C, ST, L, O, CN order.
+///
+/// countryName is a `PrintableString` as RFC 5280 Appendix A requires; the
+/// other attributes are `UTF8String`, as RFC 5280 4.1.2.6 recommends.  An
+/// empty subject makes the encoder mark the subjectAltName critical, as RFC
+/// 5280 4.2.1.6 requires.
+fn distinguished_name(subject: &Subject) -> Result<DistinguishedName, rcgen::Error> {
+    let mut name = DistinguishedName::new();
+    if let Some(country) = &subject.country {
+        name.push(
+            DnType::CountryName,
+            DnValue::PrintableString(PrintableString::try_from(country.as_str())?),
+        );
+    }
+    let text_attributes = [
+        (DnType::StateOrProvinceName, &subject.state),
+        (DnType::LocalityName, &subject.locality),
+        (DnType::OrganizationName, &subject.organization),
+        (DnType::CommonName, &subject.common_name),
     ];
-
-    let mut builder = X509NameBuilder::new()?;
-    for (field, value) in attributes {
+    for (field, value) in text_attributes {
         if let Some(text) = value {
-            builder.append_entry_by_text(field, text)?;
+            name.push(field, DnValue::Utf8String(text.clone()));
         }
     }
-    Ok(builder.build())
+    Ok(name)
 }
 
-/// Create root CA certificate, given root CA private key
+/// The subject alternative names, in the encoder's form
+fn subject_alt_names(sans: &[SanEntry]) -> Result<Vec<SanType>, rcgen::Error> {
+    sans.iter()
+        .map(|entry| match entry {
+            SanEntry::Dns(name) => Ok(SanType::DnsName(name.as_str().try_into()?)),
+            SanEntry::Ip(ip) => Ok(SanType::IpAddress(*ip)),
+        })
+        .collect()
+}
+
+/// Build the root CA certificate, self-signed with `key`.
+///
+/// Returns the parameters too: they describe the issuer when signing the
+/// server certificate.
+///
+/// Profile (BR 7.1.2.1): basicConstraints critical, cA TRUE, pathLen 0;
+/// keyUsage critical, keyCertSign + cRLSign; subjectKeyIdentifier; an
+/// authorityKeyIdentifier equal to it; no extendedKeyUsage.
 pub(crate) fn create_root_ca_certificate(
     ca: &CaSpec,
-    key_cfg: &KeyConfig,
     base_time: i64,
-    pkey: &PKey<Private>,
-) -> Result<X509, ErrorStack> {
-    let name = build_name(&ca.subject)?;
+    key: &KeyPair,
+) -> Result<(Certificate, CertificateParams), rcgen::Error> {
+    let mut params = CertificateParams::default();
+    params.distinguished_name = distinguished_name(&ca.subject)?;
+    (params.not_before, params.not_after) = validity_window(base_time, ca.days)?;
+    params.serial_number = Some(random_serial()?);
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(CA_PATH_LEN));
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    params.key_identifier_method = KeyIdMethod::PreSpecified(key_identifier(key));
+    params.use_authority_key_identifier_extension = true;
 
-    // Build base certificate settings
-    let mut builder = X509Builder::new()?;
-    builder.set_version(2)?;
-    builder.set_subject_name(&name)?;
-    builder.set_issuer_name(&name)?;
-    builder.set_pubkey(pkey)?;
-
-    // Set validity times for the certificate.
-    let (not_before, not_after) = validity_window(base_time, ca.days)?;
-    builder.set_not_before(&not_before)?;
-    builder.set_not_after(&not_after)?;
-
-    // Extension: subjectKeyIdentifier
-    builder.append_extension(
-        openssl::x509::extension::SubjectKeyIdentifier::new()
-            .build(&builder.x509v3_context(None, None))?,
-    )?;
-
-    // Extension: authorityKeyIdentifier
-    builder.append_extension(
-        openssl::x509::extension::AuthorityKeyIdentifier::new()
-            .keyid(true)
-            .build(&builder.x509v3_context(None, None))?,
-    )?;
-
-    // Extension: basicConstraints
-    // pathlen:0 -- this CA signs end-entity certificates only, never
-    // intermediates.
-    builder.append_extension(
-        openssl::x509::extension::BasicConstraints::new()
-            .critical()
-            .ca()
-            .pathlen(CA_PATH_LEN)
-            .build()?,
-    )?;
-
-    // Extension: keyUsage (required for CA certificates per RFC 5280)
-    builder.append_extension(
-        openssl::x509::extension::KeyUsage::new()
-            .critical()
-            .key_cert_sign()
-            .crl_sign()
-            .build()?,
-    )?;
-
-    // Generate a serial number for the certificate.
-    let serial = random_serial()?;
-    builder.set_serial_number(&serial)?;
-
-    builder.sign(pkey, sig_digest(key_cfg.alg))?;
-    let certificate = builder.build();
-
-    Ok(certificate)
+    let certificate = params.self_signed(key)?;
+    Ok((certificate, params))
 }
 
-/// Generate TLS server cert signing request
+/// Generate the server certificate signing request.
+///
+/// It carries the subject and the subject alternative names -- without
+/// them it would identify nothing, and be useless to anyone re-signing it
+/// elsewhere -- and is signed by the server key.
 pub(crate) fn generate_web_server_csr(
     server: &ServerSpec,
-    key_cfg: &KeyConfig,
-    server_key: &PKey<Private>,
-) -> Result<X509Req, ErrorStack> {
-    // Create a new certificate signing request (CSR) builder.
-    let mut req_builder = X509ReqBuilder::new()?;
-    req_builder.set_pubkey(server_key)?;
-
-    let name = build_name(&server.subject)?;
-    req_builder.set_subject_name(&name)?;
-
-    // Request the subject alternative names.  Without this the CSR carries no
-    // identity at all, making it useless to anyone re-signing it elsewhere.
-    let mut extensions: Stack<X509Extension> = Stack::new()?;
-    extensions.push(build_san_extension(
-        server,
-        &req_builder.x509v3_context(None),
-    )?)?;
-    req_builder.add_extensions(&extensions)?;
-
-    // Sign the CSR with the server's private key
-    req_builder.sign(server_key, sig_digest(key_cfg.alg))?;
-
-    // Return the signed CSR
-    let csr = req_builder.build();
-    Ok(csr)
+    key: &KeyPair,
+) -> Result<CertificateSigningRequest, rcgen::Error> {
+    let mut params = CertificateParams::default();
+    params.distinguished_name = distinguished_name(&server.subject)?;
+    params.subject_alt_names = subject_alt_names(&server.sans)?;
+    params.serialize_request(key)
 }
 
-/// Root CA signs TLS server's cert request, creating final server cert
-pub(crate) fn sign_server_csr(
+/// Issue the server certificate for `key`, signed by the root CA.
+///
+/// Profile (BR 7.1.2.7): authorityKeyIdentifier; basicConstraints critical,
+/// cA FALSE; keyUsage critical; extendedKeyUsage serverAuth;
+/// subjectAltName, critical only when the subject is empty (RFC 5280
+/// 4.2.1.6, BR 7.1.2.7.12); no subjectKeyIdentifier (BR 7.1.2.7.6: NOT
+/// RECOMMENDED -- nothing is ever issued by this key).
+pub(crate) fn sign_server_certificate(
     server: &ServerSpec,
     key_cfg: &KeyConfig,
     base_time: i64,
-    server_csr: &X509Req,
-    ca_cert: &X509,
-    ca_pkey: &PKey<Private>,
-) -> Result<X509, ErrorStack> {
-    let mut builder = openssl::x509::X509::builder()?;
-    builder.set_version(2)?;
-    builder.set_subject_name(server_csr.subject_name())?;
-    builder.set_issuer_name(ca_cert.subject_name())?;
+    key: &KeyPair,
+    issuer: &Issuer<'_, &KeyPair>,
+) -> Result<Certificate, rcgen::Error> {
+    let mut params = CertificateParams::default();
+    params.distinguished_name = distinguished_name(&server.subject)?;
+    params.subject_alt_names = subject_alt_names(&server.sans)?;
+    (params.not_before, params.not_after) = validity_window(base_time, server.days)?;
+    params.serial_number = Some(random_serial()?);
+    params.use_authority_key_identifier_extension = true;
 
-    let pubkey = server_csr.public_key()?;
-    builder.set_pubkey(&*pubkey)?;
+    // basicConstraints is optional for a leaf, and when present BR 7.1.2.7.8
+    // requires it critical.  rcgen's ExplicitNoCa would emit it, but drags in
+    // a subjectKeyIdentifier with it, so encode the extension directly.
+    params.is_ca = IsCa::NoCa;
+    let mut basic_constraints = CustomExtension::from_oid_content(
+        OID_BASIC_CONSTRAINTS,
+        BASIC_CONSTRAINTS_END_ENTITY.to_vec(),
+    );
+    basic_constraints.set_criticality(true);
+    params.custom_extensions = vec![basic_constraints];
 
-    // Every certificate needs its own serial; without this the leaf inherits
-    // the X509Builder default of 0, which RFC 5280 forbids.
-    let serial = random_serial()?;
-    builder.set_serial_number(&serial)?;
-
-    // Set validity, from the same base instant as the CA
-    let (not_before, not_after) = validity_window(base_time, server.days)?;
-    builder.set_not_before(&not_before)?;
-    builder.set_not_after(&not_after)?;
-
-    // Extension: authorityKeyIdentifier
-    builder.append_extension(
-        openssl::x509::extension::AuthorityKeyIdentifier::new()
-            .keyid(true)
-            .build(&builder.x509v3_context(Some(ca_cert), None))?,
-    )?;
-
-    // Extension: basicConstraints, cA=FALSE.  Optional for a leaf, but when
-    // present CA/Browser Forum BR 7.1.2.7.8 requires it to be critical.
-    builder.append_extension(
-        openssl::x509::extension::BasicConstraints::new()
-            .critical()
-            .build()?,
-    )?;
-
-    // Extension: keyUsage (marked critical per RFC 5280)
-    //
-    // CA/Browser Forum baseline requirement 7.1.2.7.11: an RSA subscriber
-    // certificate carries digitalSignature and/or keyEncipherment.
-    // dataEncipherment and nonRepudiation have no role in TLS server
-    // authentication.
-    // keyEncipherment only applies to RSA: an EC or Edwards key never
-    // transports a session key.
-    let mut key_usage = openssl::x509::extension::KeyUsage::new();
-    key_usage.critical().digital_signature();
+    // BR 7.1.2.7.11: an ECDSA or EdDSA key only signs.  An RSA key also gets
+    // keyEncipherment, which TLS 1.2 RSA key exchange needs: Chromium has
+    // enforced the bit on RSA leaves chaining to local roots since Chrome 124
+    // and advises including both.
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     if key_cfg.alg == KeyAlg::Rsa {
-        key_usage.key_encipherment();
+        params.key_usages.push(KeyUsagePurpose::KeyEncipherment);
     }
-    builder.append_extension(key_usage.build()?)?;
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
 
-    // Extension: extendedKeyUsage (required by modern TLS validators)
-    builder.append_extension(
-        openssl::x509::extension::ExtendedKeyUsage::new()
-            .server_auth()
-            .build()?,
-    )?;
-
-    // Extension: subjectAltName
-    builder.append_extension(build_san_extension(
-        server,
-        &builder.x509v3_context(Some(ca_cert), None),
-    )?)?;
-
-    // No subjectKeyIdentifier: CA/Browser Forum BR 7.1.2.7.6 marks it NOT
-    // RECOMMENDED for subscriber certificates.  Key identifiers exist to
-    // chain to an issuer, and nothing is ever issued by this key.
-
-    // Sign the certificate with the CA's private key
-    builder.sign(ca_pkey, sig_digest(key_cfg.alg))?;
-
-    Ok(builder.build())
+    params.signed_by(key, issuer)
 }
