@@ -120,8 +120,10 @@ $ self-signed-cert --csr-out server-csr.pem --ca-key-out ""
 
 ## Output files
 
-Written with restrictive permissions: private keys are mode `0400`, everything
-else `0444`.  Keys are unencrypted PKCS#8 PEM (`BEGIN PRIVATE KEY`).
+Written with restrictive permissions on Unix: private keys are mode `0400`,
+everything else `0444` (on Windows, loose files inherit directory ACLs, while
+`--out-zip` entries still record Unix permission bits).  Keys are unencrypted
+PKCS#8 PEM (`BEGIN PRIVATE KEY`).
 
 Existing files are never overwritten unless `--force` is given.
 
@@ -185,7 +187,7 @@ care.
 
 A larger RSA modulus is **not** a post-quantum hedge.  Shor's algorithm is
 polynomial in key length, so RSA-4096 buys hours over RSA-2048 against a
-capable quantum adversary, not security.  [NIST IR 8547](https://nvlpubs.nist.gov/nistpubs/ir/2024/NIST.IR.8547.ipd.pdf)
+capable quantum adversary, not security.  [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final)
 deprecates RSA and ECDSA alike after 2030 and disallows them after 2035
 *regardless of key size*.
 
