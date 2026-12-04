@@ -140,7 +140,6 @@ jobs:
               "cabf.serverauth.subscriber.certificate_policies_extension_absent",  # CA/B OIDs are for public CAs
               "cabf.serverauth.subscriber.revocation_information_absent",  # no CRL/OCSP service
               "msft.end_entity.revocation_information_absent",
-              "cabf.serverauth.subscriber_rsa_digitalsignature_and_keyencipherment_present",  # TLS 1.2 RSA kex
           }
           # Algorithms the CA/B Forum profile does not admit: checked against RFC 5280 only
           PKIX_OK = {

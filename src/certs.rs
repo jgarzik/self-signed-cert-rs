@@ -16,7 +16,6 @@
 //! a private test CA can.  The fields themselves come from `spec`.
 
 use crate::identity::SanEntry;
-use crate::keys::{KeyAlg, KeyConfig};
 use crate::spec::{CaSpec, ServerSpec, Subject};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertificateSigningRequest, CidrSubnet,
@@ -277,7 +276,6 @@ pub(crate) fn generate_web_server_csr(
 /// RECOMMENDED -- nothing is ever issued by this key).
 pub(crate) fn sign_server_certificate(
     server: &ServerSpec,
-    key_cfg: &KeyConfig,
     base_time: i64,
     key: &KeyPair,
     issuer: &Issuer<'_, &KeyPair>,
@@ -300,14 +298,11 @@ pub(crate) fn sign_server_certificate(
     basic_constraints.set_criticality(true);
     params.custom_extensions = vec![basic_constraints];
 
-    // BR 7.1.2.7.11: an ECDSA or EdDSA key only signs.  An RSA key also gets
-    // keyEncipherment, which TLS 1.2 RSA key exchange needs: Chromium has
-    // enforced the bit on RSA leaves chaining to local roots since Chrome 124
-    // and advises including both.
+    // BR 7.1.2.7.11: TLS 1.3 and forward-secret TLS 1.2 (RFC 9325) use
+    // digitalSignature only; combining digitalSignature and keyEncipherment on
+    // RSA leaves is NOT RECOMMENDED because static RSA key exchange lacks
+    // forward secrecy.
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    if key_cfg.alg == KeyAlg::Rsa {
-        params.key_usages.push(KeyUsagePurpose::KeyEncipherment);
-    }
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     if server.client_auth {
         params

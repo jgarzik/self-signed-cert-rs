@@ -174,7 +174,7 @@ care.
 | Root CA validity | 3650 days | The CA must outlive the certificates it signs. |
 | `notBefore` | one hour in the past | Tolerates a client whose clock trails the generating host. |
 | Serial numbers | 128 random bits | RFC 5280 requires a positive integer; CA/Browser Forum baseline requirement 7.1 requires at least 64 bits of CSPRNG output. |
-| Leaf key usage | `digitalSignature` (+ `keyEncipherment` for RSA) | CA/Browser Forum BR 7.1.2.7.11.  `keyEncipherment` lets an RSA certificate serve TLS 1.2 RSA key exchange, which Chrome has refused without it since version 124. |
+| Leaf key usage | `digitalSignature` | CA/Browser Forum BR 7.1.2.7.11 marks combining `digitalSignature` and `keyEncipherment` on RSA leaves as `NOT RECOMMENDED`; TLS 1.3 and forward-secret TLS 1.2 (RFC 9325) use `digitalSignature` only across all key algorithms. |
 | Leaf extended key usage | `serverAuth` (+ `clientAuth` with `--client-auth`) | Publicly trusted certificates issued from 2027-03-15 must be serverAuth only (Chrome Root Program policy 1.8). |
 | Leaf basic constraints | `CA:FALSE`, critical | Optional for a leaf, but stated explicitly so no reader of the certificate has to infer it; BR 7.1.2.7.8 requires it critical when present. |
 | Key identifiers | SHA-256 of the public key, truncated to 160 bits | RFC 7093 method 1.  The leaf carries an authority key identifier, which Python 3.13's strict verification requires, and no subject key identifier (BR 7.1.2.7.6). |

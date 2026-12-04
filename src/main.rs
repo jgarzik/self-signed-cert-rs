@@ -61,7 +61,7 @@ fn run() -> Result<(), AppError> {
         .during("build the server certificate request")?;
 
     // Sign the server certificate with the root CA (Step 5)
-    let server_cert = sign_server_certificate(server, key_cfg, base_time, &server_key, &issuer)
+    let server_cert = sign_server_certificate(server, base_time, &server_key, &issuer)
         .during("sign the server certificate")?;
 
     let basepath = output.dir.as_path();

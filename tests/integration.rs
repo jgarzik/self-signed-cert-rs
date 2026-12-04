@@ -1095,9 +1095,9 @@ fn test_ca_and_leaf_serials_differ() {
 
 #[test]
 fn test_leaf_key_usage_rsa() {
-    // CABF BR 7.1.2.7.11: for an RSA subscriber certificate, keyUsage should
-    // be digitalSignature and/or keyEncipherment.  dataEncipherment and
-    // nonRepudiation are not appropriate for TLS server authentication.
+    // CABF BR 7.1.2.7.11: combining digitalSignature and keyEncipherment on
+    // an RSA subscriber certificate is NOT RECOMMENDED; TLS 1.3 and
+    // forward-secret TLS 1.2 (RFC 9325) use digitalSignature only.
     let (temp_dir, output) = run_cert_generator(&["--key-alg", "rsa"]);
     assert!(
         output.status.success(),
@@ -1112,21 +1112,9 @@ fn test_leaf_key_usage_rsa() {
         text.contains("X509v3 Key Usage: critical"),
         "Leaf keyUsage must be critical"
     );
-    assert!(
-        usage.contains("Digital Signature"),
-        "Leaf keyUsage must include Digital Signature, got {usage:?}"
-    );
-    assert!(
-        usage.contains("Key Encipherment"),
-        "RSA leaf keyUsage must include Key Encipherment, got {usage:?}"
-    );
-    assert!(
-        !usage.contains("Non Repudiation"),
-        "Leaf keyUsage must not include Non Repudiation, got {usage:?}"
-    );
-    assert!(
-        !usage.contains("Data Encipherment"),
-        "Leaf keyUsage must not include Data Encipherment, got {usage:?}"
+    assert_eq!(
+        usage, "Digital Signature",
+        "RSA leaf keyUsage must be digitalSignature only, got {usage:?}"
     );
 }
 
