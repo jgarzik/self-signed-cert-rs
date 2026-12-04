@@ -3700,3 +3700,23 @@ fn test_common_name_matching_san_is_not_duplicated() {
         assert_eq!(sans, expected, "--san {san} --common-name {cn}");
     }
 }
+
+#[test]
+fn test_zip_exists_error_does_not_suggest_out_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let zip = temp.path().join("bundle.zip");
+    let zip = zip.to_str().unwrap();
+    assert!(
+        run_in_dir(temp.path(), &["--out-zip", zip])
+            .status
+            .success()
+    );
+    let again = run_in_dir(temp.path(), &["--out-zip", zip]);
+    assert!(!again.status.success());
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(stderr.contains("already exists"), "got: {stderr}");
+    assert!(
+        !stderr.contains("-o "),
+        "-o does not move an --out-zip archive, got: {stderr}"
+    );
+}

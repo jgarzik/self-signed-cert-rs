@@ -39,7 +39,7 @@ impl fmt::Display for AppError {
             AppError::Exists(path) => write!(
                 f,
                 "{} already exists; pass --force to overwrite it, \
-                 or -o to write somewhere else",
+                 or choose another output location",
                 path.display()
             ),
             AppError::Zip(path, err) => {
