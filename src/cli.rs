@@ -251,6 +251,21 @@ fn check_san_flag(flag: &str, value: &str) -> Result<(), AppError> {
     })
 }
 
+/// Reject a country that is not an ISO 3166-1 alpha-2 code.
+///
+/// RFC 5280 Appendix A and CA/Browser Forum BR 7.1.4.2 both require the
+/// two-letter code, encoded as a `PrintableString`; checking the form here
+/// gives an error naming the flag rather than an encoder failure.
+fn check_country(flag: &str, value: &str) -> Result<(), AppError> {
+    check_dn_field(flag, value, UB_COUNTRY)?;
+    if value.len() != UB_COUNTRY || !value.chars().all(|c| c.is_ascii_uppercase()) {
+        return Err(AppError::Config(format!(
+            "{flag} must be a two-letter ISO 3166-1 country code such as US or DE, got {value:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// Validate every user-supplied name.
 ///
 /// Deliberately run on the raw arguments, *before* shared flags are expanded,
@@ -259,7 +274,6 @@ fn check_san_flag(flag: &str, value: &str) -> Result<(), AppError> {
 fn validate_args(args: &Args) -> Result<(), AppError> {
     let optional = [
         ("--common-name", &args.common_name, UB_COMMON_NAME),
-        ("--country", &args.country, UB_COUNTRY),
         ("--state", &args.state, UB_STATE_NAME),
         ("--city", &args.city, UB_LOCALITY_NAME),
         ("--org", &args.org, UB_ORGANIZATION_NAME),
@@ -271,7 +285,6 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
         ("--ca-state", &args.ca_state, UB_STATE_NAME),
         ("--ca-city", &args.ca_city, UB_LOCALITY_NAME),
         ("--ca-org", &args.ca_org, UB_ORGANIZATION_NAME),
-        ("--srv-country", &args.srv_country, UB_COUNTRY),
     ];
     for (flag, value, max) in optional {
         if let Some(text) = value {
@@ -279,7 +292,15 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
         }
     }
 
-    check_dn_field("--ca-country", &args.ca_country, UB_COUNTRY)?;
+    for (flag, value) in [
+        ("--country", &args.country),
+        ("--srv-country", &args.srv_country),
+    ] {
+        if let Some(code) = value {
+            check_country(flag, code)?;
+        }
+    }
+    check_country("--ca-country", &args.ca_country)?;
 
     for value in &args.san {
         if value.is_empty() {

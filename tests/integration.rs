@@ -2271,8 +2271,8 @@ fn test_long_ca_common_name_rejected() {
 
 #[test]
 fn test_bad_country_rejected() {
-    // Validation runs before swizzle_args, so the error names the flag the
-    // user actually typed rather than the --srv-*/--ca-* it expands into.
+    // Validation runs before shared flags are expanded, so the error names
+    // the flag the user actually typed rather than the --srv-*/--ca-* pair.
     let (_temp_dir, output) = run_cert_generator(&["--country", "USA"]);
     assert!(!output.status.success(), "A 3-letter country should fail");
 
@@ -3212,5 +3212,28 @@ fn test_key_identifiers_use_rfc7093_method_1() {
                 "{alg}: {which} AKI should equal the root SKI"
             );
         }
+    }
+}
+
+#[test]
+fn test_country_must_be_iso_alpha2() {
+    // countryName is an ISO 3166-1 alpha-2 code (RFC 5280 Appendix A,
+    // CA/Browser Forum BR 7.1.4.2): two upper-case letters.
+    for (flag, value) in [
+        ("--country", "U$"),
+        ("--country", "us"),
+        ("--srv-country", "1A"),
+        ("--ca-country", "U "),
+    ] {
+        let (_temp_dir, output) = run_cert_generator(&[flag, value]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "{flag} {value:?} should be rejected"
+        );
+        assert!(
+            stderr.contains(flag) && stderr.contains("ISO 3166"),
+            "error should name {flag} and the ISO code rule, got: {stderr}"
+        );
     }
 }
