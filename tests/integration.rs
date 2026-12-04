@@ -2533,3 +2533,281 @@ fn test_all_zip_entries_are_plain_names() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Strict in-process validation: rustls-webpki, rustls, x509-parser
+//
+// The openssl CLI is a lenient validator: it falls back to the subject CN,
+// ignores most profile rules, and its text output is a rendering, not the
+// encoding.  webpki is the strict path validator behind rustls (v3 only,
+// SAN-only name matching, EKU and name constraints enforced), and the
+// handshake drives a real rustls client and server over an in-memory pipe,
+// which also proves each private key matches its certificate.
+// ---------------------------------------------------------------------------
+
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use std::sync::Arc;
+
+/// Read a PEM certificate as DER
+fn cert_der(path: &std::path::Path) -> CertificateDer<'static> {
+    CertificateDer::from_pem_file(path)
+        .unwrap_or_else(|e| panic!("{} is not a PEM certificate: {e:?}", path.display()))
+}
+
+/// Validate `dir`'s server certificate against its root with webpki, as a
+/// TLS server certificate for `name` (a DNS name or an IP address).
+fn webpki_verify(dir: &std::path::Path, name: &str) -> Result<(), webpki::Error> {
+    let root = cert_der(&dir.join("ca-cert.pem"));
+    let leaf = cert_der(&dir.join("server-cert.pem"));
+
+    let anchor = webpki::anchor_from_trusted_cert(&root)?;
+    let ee = webpki::EndEntityCert::try_from(&leaf)?;
+    ee.verify_for_usage(
+        webpki::ALL_VERIFICATION_ALGS,
+        &[anchor],
+        &[],
+        UnixTime::now(),
+        webpki::KeyUsage::server_auth(),
+        None,
+        None,
+    )?;
+
+    let server_name = ServerName::try_from(name).expect("test name should be valid");
+    ee.verify_is_valid_for_subject_name(&server_name)
+}
+
+/// Run a complete TLS handshake between a rustls client trusting `dir`'s
+/// root and a rustls server presenting `dir`'s server cert and key.
+///
+/// Returns the negotiated protocol version, or the first error either side
+/// raised.
+fn rustls_handshake(
+    dir: &std::path::Path,
+    name: &str,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Result<rustls::ProtocolVersion, String> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(cert_der(&dir.join("ca-cert.pem")))
+        .map_err(|e| format!("root rejected: {e}"))?;
+
+    let key = PrivateKeyDer::from_pem_file(dir.join("server-key.pem"))
+        .map_err(|e| format!("server key unreadable: {e:?}"))?;
+
+    let client_config = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(versions)
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server_config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der(&dir.join("server-cert.pem"))], key)
+        .map_err(|e| format!("server rejected its own cert/key: {e}"))?;
+
+    let server_name = ServerName::try_from(name.to_string()).map_err(|e| e.to_string())?;
+    let mut client = rustls::ClientConnection::new(Arc::new(client_config), server_name)
+        .map_err(|e| e.to_string())?;
+    let mut server =
+        rustls::ServerConnection::new(Arc::new(server_config)).map_err(|e| e.to_string())?;
+
+    // Shuttle records until both sides finish.  read_tls may consume only
+    // part of a large flight, so drain each buffer completely.
+    let mut buf = Vec::new();
+    for _ in 0..32 {
+        if !client.is_handshaking() && !server.is_handshaking() {
+            return client
+                .protocol_version()
+                .ok_or_else(|| String::from("no protocol version negotiated"));
+        }
+
+        buf.clear();
+        while client.wants_write() {
+            client.write_tls(&mut buf).map_err(|e| e.to_string())?;
+        }
+        let mut rd = &buf[..];
+        while !rd.is_empty() {
+            server.read_tls(&mut rd).map_err(|e| e.to_string())?;
+            server
+                .process_new_packets()
+                .map_err(|e| format!("server: {e}"))?;
+        }
+
+        buf.clear();
+        while server.wants_write() {
+            server.write_tls(&mut buf).map_err(|e| e.to_string())?;
+        }
+        let mut rd = &buf[..];
+        while !rd.is_empty() {
+            client.read_tls(&mut rd).map_err(|e| e.to_string())?;
+            client
+                .process_new_packets()
+                .map_err(|e| format!("client: {e}"))?;
+        }
+    }
+
+    Err(String::from("handshake did not complete"))
+}
+
+/// Short names for the extensions this tool emits
+fn extension_short_name(oid: &str) -> &str {
+    match oid {
+        "2.5.29.14" => "subjectKeyIdentifier",
+        "2.5.29.15" => "keyUsage",
+        "2.5.29.17" => "subjectAltName",
+        "2.5.29.19" => "basicConstraints",
+        "2.5.29.30" => "nameConstraints",
+        "2.5.29.35" => "authorityKeyIdentifier",
+        "2.5.29.37" => "extendedKeyUsage",
+        other => other,
+    }
+}
+
+/// A certificate's extensions as sorted `(name, critical)` pairs.
+///
+/// Sorted, because RFC 5280 attaches no meaning to extension order and
+/// different encoders emit them differently.
+fn extension_profile(path: &std::path::Path) -> Vec<(String, bool)> {
+    let der = cert_der(path);
+    let (_, cert) = x509_parser::parse_x509_certificate(&der).expect("certificate should parse");
+    let mut profile: Vec<(String, bool)> = cert
+        .extensions()
+        .iter()
+        .map(|ext| {
+            (
+                extension_short_name(&ext.oid.to_id_string()).to_string(),
+                ext.critical,
+            )
+        })
+        .collect();
+    profile.sort();
+    profile
+}
+
+/// Generate certificates with `args` into a fresh directory, asserting success
+fn generate_ok(args: &[&str]) -> TempDir {
+    let (temp_dir, output) = run_cert_generator(args);
+    assert!(
+        output.status.success(),
+        "Binary failed with {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    temp_dir
+}
+
+const ALL_KEY_ALGS: [&str; 4] = ["ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"];
+
+#[test]
+fn test_webpki_accepts_default_names() {
+    let dir = generate_ok(&[]);
+    for name in ["localhost", "127.0.0.1", "::1"] {
+        webpki_verify(dir.path(), name)
+            .unwrap_or_else(|e| panic!("webpki rejected the default cert for {name}: {e:?}"));
+    }
+}
+
+#[test]
+fn test_webpki_rejects_unlisted_names() {
+    // Guards against the verifier passing vacuously
+    let dir = generate_ok(&[]);
+    for name in ["example.com", "10.0.0.1", "::2"] {
+        assert!(
+            webpki_verify(dir.path(), name).is_err(),
+            "webpki must reject {name}, which is not in the SAN"
+        );
+    }
+}
+
+#[test]
+fn test_webpki_accepts_every_key_alg() {
+    for alg in ALL_KEY_ALGS {
+        let dir = generate_ok(&["--key-alg", alg]);
+        webpki_verify(dir.path(), "localhost")
+            .unwrap_or_else(|e| panic!("webpki rejected a {alg} chain: {e:?}"));
+    }
+}
+
+#[test]
+fn test_rustls_handshake_every_key_alg_tls13() {
+    for alg in ALL_KEY_ALGS {
+        let dir = generate_ok(&["--key-alg", alg]);
+        for name in ["localhost", "127.0.0.1", "::1"] {
+            let version = rustls_handshake(dir.path(), name, &[&rustls::version::TLS13])
+                .unwrap_or_else(|e| panic!("{alg} TLS 1.3 handshake to {name} failed: {e}"));
+            assert_eq!(version, rustls::ProtocolVersion::TLSv1_3);
+        }
+    }
+}
+
+#[test]
+fn test_rustls_handshake_every_key_alg_tls12() {
+    for alg in ALL_KEY_ALGS {
+        let dir = generate_ok(&["--key-alg", alg]);
+        let version = rustls_handshake(dir.path(), "localhost", &[&rustls::version::TLS12])
+            .unwrap_or_else(|e| panic!("{alg} TLS 1.2 handshake failed: {e}"));
+        assert_eq!(version, rustls::ProtocolVersion::TLSv1_2);
+    }
+}
+
+#[test]
+fn test_rustls_handshake_rejects_wrong_name() {
+    let dir = generate_ok(&[]);
+    let result = rustls_handshake(dir.path(), "example.com", &[&rustls::version::TLS13]);
+    assert!(
+        result.is_err(),
+        "a client asking for example.com must reject a localhost cert"
+    );
+}
+
+#[test]
+fn test_rustls_handshake_rejects_foreign_root() {
+    // A client trusting a different root must refuse the server
+    let dir = generate_ok(&[]);
+    let other = generate_ok(&[]);
+    std::fs::copy(
+        other.path().join("ca-cert.pem"),
+        dir.path().join("other-ca.pem"),
+    )
+    .unwrap();
+    std::fs::remove_file(dir.path().join("ca-cert.pem")).unwrap();
+    std::fs::rename(
+        dir.path().join("other-ca.pem"),
+        dir.path().join("ca-cert.pem"),
+    )
+    .unwrap();
+
+    assert!(rustls_handshake(dir.path(), "localhost", &[&rustls::version::TLS13]).is_err());
+}
+
+#[test]
+fn test_root_extension_profile() {
+    let dir = generate_ok(&[]);
+    let expected = vec![
+        (String::from("authorityKeyIdentifier"), false),
+        (String::from("basicConstraints"), true),
+        (String::from("keyUsage"), true),
+        (String::from("subjectKeyIdentifier"), false),
+    ];
+    assert_eq!(extension_profile(&dir.path().join("ca-cert.pem")), expected);
+}
+
+#[test]
+fn test_leaf_extension_profile() {
+    let dir = generate_ok(&[]);
+    let expected = vec![
+        (String::from("authorityKeyIdentifier"), false),
+        (String::from("basicConstraints"), false),
+        (String::from("extendedKeyUsage"), false),
+        (String::from("keyUsage"), true),
+        (String::from("subjectAltName"), false),
+        (String::from("subjectKeyIdentifier"), false),
+    ];
+    assert_eq!(
+        extension_profile(&dir.path().join("server-cert.pem")),
+        expected
+    );
+}
