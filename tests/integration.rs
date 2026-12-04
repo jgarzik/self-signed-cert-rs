@@ -2797,14 +2797,18 @@ fn test_root_extension_profile() {
 
 #[test]
 fn test_leaf_extension_profile() {
+    // CA/Browser Forum BR 7.1.2.7.6 (subscriber extensions):
+    //  - authorityKeyIdentifier MUST.  Also required by OpenSSL's
+    //    X509_V_FLAG_X509_STRICT, on by default in Python 3.13+.
+    //  - basicConstraints MAY, and if present MUST be critical (7.1.2.7.8)
+    //  - subjectKeyIdentifier NOT RECOMMENDED; no client needs it on a leaf
     let dir = generate_ok(&[]);
     let expected = vec![
         (String::from("authorityKeyIdentifier"), false),
-        (String::from("basicConstraints"), false),
+        (String::from("basicConstraints"), true),
         (String::from("extendedKeyUsage"), false),
         (String::from("keyUsage"), true),
         (String::from("subjectAltName"), false),
-        (String::from("subjectKeyIdentifier"), false),
     ];
     assert_eq!(
         extension_profile(&dir.path().join("server-cert.pem")),
@@ -2867,5 +2871,32 @@ fn test_zero_day_validity_rejected() {
             "{flag} 0 would produce a certificate that is never valid"
         );
         assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+    }
+}
+
+#[test]
+fn test_x509_strict_accepts_every_key_alg() {
+    // Python 3.13+ verifies with X509_V_FLAG_X509_STRICT by default, which
+    // among other things requires an authorityKeyIdentifier on the leaf and
+    // a subjectKeyIdentifier and keyUsage on the CA.
+    for alg in ALL_KEY_ALGS {
+        let dir = generate_ok(&["--key-alg", alg]);
+        let output = Command::new(openssl_bin())
+            .args([
+                "verify",
+                "-x509_strict",
+                "-purpose",
+                "sslserver",
+                "-CAfile",
+                dir.path().join("ca-cert.pem").to_str().unwrap(),
+                dir.path().join("server-cert.pem").to_str().unwrap(),
+            ])
+            .output()
+            .expect("Failed to run openssl verify");
+        assert!(
+            output.status.success(),
+            "openssl verify -x509_strict rejected a {alg} chain: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

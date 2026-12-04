@@ -226,9 +226,13 @@ pub(crate) fn sign_server_csr(
             .build(&builder.x509v3_context(Some(ca_cert), None))?,
     )?;
 
-    // Extension: basicConstraints
-    let ext_basic = openssl::x509::extension::BasicConstraints::new().build()?;
-    builder.append_extension(ext_basic)?;
+    // Extension: basicConstraints, cA=FALSE.  Optional for a leaf, but when
+    // present CA/Browser Forum BR 7.1.2.7.8 requires it to be critical.
+    builder.append_extension(
+        openssl::x509::extension::BasicConstraints::new()
+            .critical()
+            .build()?,
+    )?;
 
     // Extension: keyUsage (marked critical per RFC 5280)
     //
@@ -258,11 +262,9 @@ pub(crate) fn sign_server_csr(
         &builder.x509v3_context(Some(ca_cert), None),
     )?)?;
 
-    // Extension: subjectKeyIdentifier
-    builder.append_extension(
-        openssl::x509::extension::SubjectKeyIdentifier::new()
-            .build(&builder.x509v3_context(Some(ca_cert), None))?,
-    )?;
+    // No subjectKeyIdentifier: CA/Browser Forum BR 7.1.2.7.6 marks it NOT
+    // RECOMMENDED for subscriber certificates.  Key identifiers exist to
+    // chain to an issuer, and nothing is ever issued by this key.
 
     // Sign the certificate with the CA's private key
     builder.sign(ca_pkey, sig_digest(key_cfg.alg))?;
