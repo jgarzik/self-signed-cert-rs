@@ -24,8 +24,7 @@ use crate::cli::{Args, warn_about_validity};
 use crate::error::{AppError, CryptoContext};
 use crate::keys::generate_private_key;
 use crate::output::{
-    FileOutput, check_output_collisions, print_summary, push_output, write_outputs,
-    write_outputs_zip,
+    FileOutput, check_output_plan, print_summary, push_output, write_outputs, write_outputs_zip,
 };
 use crate::spec::Settings;
 use clap::Parser;
@@ -34,6 +33,7 @@ use std::process::ExitCode;
 
 fn run() -> Result<(), AppError> {
     let settings = Args::parse().resolve()?;
+    check_output_plan(&settings.output)?;
     warn_about_validity(&settings);
     let Settings {
         key: key_cfg,
@@ -51,13 +51,17 @@ fn run() -> Result<(), AppError> {
         .during("build the root CA certificate")?;
     let issuer = Issuer::new(ca_params, &ca_key);
 
-    // Generate server key and CSR (Steps 3 & 4)
+    // Generate server key and optional CSR (Steps 3 & 4)
     let server_key = generate_private_key(key_cfg).during("generate the server key")?;
-    let server_csr = generate_web_server_csr(server, &server_key)
+    let server_csr = output
+        .csr
+        .is_some()
+        .then(|| generate_web_server_csr(server, &server_key))
+        .transpose()
         .during("build the server certificate request")?;
 
     // Sign the server certificate with the root CA (Step 5)
-    let server_cert = sign_server_certificate(server, key_cfg, base_time, &server_key, &issuer)
+    let server_cert = sign_server_certificate(server, base_time, &server_key, &issuer)
         .during("sign the server certificate")?;
 
     let basepath = output.dir.as_path();
@@ -90,17 +94,18 @@ fn run() -> Result<(), AppError> {
         true,
     );
 
-    push_output(
-        &mut outputs,
-        basepath,
-        output.csr.as_deref(),
-        "server cert signing request",
-        server_csr
-            .pem()
-            .during("encode the certificate request")?
-            .as_bytes(),
-        false,
-    );
+    if let Some(csr) = server_csr {
+        push_output(
+            &mut outputs,
+            basepath,
+            output.csr.as_deref(),
+            "server cert signing request",
+            csr.pem()
+                .during("encode the certificate request")?
+                .as_bytes(),
+            false,
+        );
+    }
 
     push_output(
         &mut outputs,
@@ -110,8 +115,6 @@ fn run() -> Result<(), AppError> {
         server_cert.pem().as_bytes(),
         false,
     );
-
-    check_output_collisions(&outputs)?;
 
     if let Some(out_zip) = &output.zip {
         write_outputs_zip(out_zip, &outputs, output.force)?;

@@ -1095,9 +1095,9 @@ fn test_ca_and_leaf_serials_differ() {
 
 #[test]
 fn test_leaf_key_usage_rsa() {
-    // CABF BR 7.1.2.7.11: for an RSA subscriber certificate, keyUsage should
-    // be digitalSignature and/or keyEncipherment.  dataEncipherment and
-    // nonRepudiation are not appropriate for TLS server authentication.
+    // CABF BR 7.1.2.7.11: combining digitalSignature and keyEncipherment on
+    // an RSA subscriber certificate is NOT RECOMMENDED; TLS 1.3 and
+    // forward-secret TLS 1.2 (RFC 9325) use digitalSignature only.
     let (temp_dir, output) = run_cert_generator(&["--key-alg", "rsa"]);
     assert!(
         output.status.success(),
@@ -1112,21 +1112,9 @@ fn test_leaf_key_usage_rsa() {
         text.contains("X509v3 Key Usage: critical"),
         "Leaf keyUsage must be critical"
     );
-    assert!(
-        usage.contains("Digital Signature"),
-        "Leaf keyUsage must include Digital Signature, got {usage:?}"
-    );
-    assert!(
-        usage.contains("Key Encipherment"),
-        "RSA leaf keyUsage must include Key Encipherment, got {usage:?}"
-    );
-    assert!(
-        !usage.contains("Non Repudiation"),
-        "Leaf keyUsage must not include Non Repudiation, got {usage:?}"
-    );
-    assert!(
-        !usage.contains("Data Encipherment"),
-        "Leaf keyUsage must not include Data Encipherment, got {usage:?}"
+    assert_eq!(
+        usage, "Digital Signature",
+        "RSA leaf keyUsage must be digitalSignature only, got {usage:?}"
     );
 }
 
@@ -1206,17 +1194,14 @@ fn test_default_validity_days() {
     let leaf = temp_dir.path().join("server-cert.pem");
     let ca = temp_dir.path().join("ca-cert.pem");
 
-    // Leaf: 199 days -- within the CA/Browser Forum's 200-day maximum for
-    // publicly trusted certificates issued from 2026-03-15 (BR 6.3.2,
+    // Leaf: 99 days -- within the CA/Browser Forum's 100-day maximum for
+    // publicly trusted certificates issued from 2027-03-15 (BR 6.3.2,
     // ballot SC-081), and far under Apple's 825-day ceiling for
     // privately-rooted ones.
+    assert!(valid_in_days(&leaf, 98), "Leaf should be valid at 98 days");
     assert!(
-        valid_in_days(&leaf, 198),
-        "Leaf should be valid at 198 days"
-    );
-    assert!(
-        !valid_in_days(&leaf, 199),
-        "Leaf should have expired by 199 days from now"
+        !valid_in_days(&leaf, 99),
+        "Leaf should have expired by 99 days from now"
     );
 
     // CA: 10 years
@@ -2901,7 +2886,7 @@ fn validity_seconds(path: &std::path::Path) -> i64 {
 #[test]
 fn test_validity_period_is_exactly_requested_days() {
     for (args, ca_days, leaf_days) in [
-        (&[][..], 3650, 199),
+        (&[][..], 3650, 99),
         (&["--srv-expire", "30", "--ca-expire", "60"][..], 60, 30),
     ] {
         let dir = generate_ok(args);
@@ -3733,4 +3718,212 @@ fn test_zip_exists_error_does_not_suggest_out_dir() {
         !stderr.contains("-o "),
         "-o does not move an --out-zip archive, got: {stderr}"
     );
+}
+
+#[test]
+fn test_duplicate_sans_deduplicated() {
+    let dir = generate_ok(&[
+        "--san",
+        "Foo.Test",
+        "--san",
+        "foo.test",
+        "--san",
+        "127.0.0.1",
+        "--san",
+        "127.0.0.1",
+        "--san",
+        "::1",
+        "--san",
+        "::0001",
+    ]);
+    let text = get_cert_text(&dir.path().join("server-cert.pem"));
+    let sans = extension_value(&text, "Subject Alternative Name");
+    assert_eq!(
+        sans, "DNS:Foo.Test, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1",
+        "repeated SANs should be deduplicated case-insensitively and by IP value"
+    );
+    assert_eq!(
+        root_name_constraints(dir.path()),
+        Some((
+            strings(&[
+                "DNS:Foo.Test",
+                "IP:127.0.0.1/255.255.255.255",
+                "IP:::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            ]),
+            Vec::new()
+        ))
+    );
+}
+
+#[test]
+fn test_name_constraints_deduplicate_dns_case_insensitively() {
+    let dir = generate_ok(&["--san", "*.App.Test", "--san", "app.test"]);
+    assert_eq!(
+        root_name_constraints(dir.path()),
+        Some((strings(&["DNS:App.Test"]), strings(&[ALL_V4, ALL_V6])))
+    );
+}
+
+#[test]
+fn test_server_subject_must_differ_from_root_per_rfc5280() {
+    // RFC 5280 7.1 compares DN string attributes case-insensitively with
+    // leading/trailing spaces stripped and internal whitespace collapsed.
+    for args in [
+        &[
+            "--ca-common-name",
+            "Foo.Test",
+            "--srv-common-name",
+            "foo.test",
+            "--ca-org",
+            "Acme",
+            "--srv-org",
+            "acme",
+            "--country",
+            "US",
+        ][..],
+        &[
+            "--ca-common-name",
+            "foo.test",
+            "--srv-common-name",
+            "foo.test",
+            "--ca-org",
+            "Acme  Corp",
+            "--srv-org",
+            " acme corp ",
+            "--country",
+            "US",
+        ][..],
+    ] {
+        let (_dir, output) = run_cert_generator(args);
+        assert!(
+            !output.status.success(),
+            "RFC 5280-equivalent subjects must be refused for {args:?}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("identical subjects"),
+            "expected identical-subject error for {args:?}, got: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn test_specific_flags_override_shared_defaults() {
+    // Shared flags set defaults for both certificates; specific --srv-* and
+    // --ca-* flags override them.  When --srv-common-name supplies the server
+    // CN, --common-name only feeds the CA and may be free text.
+    let dir = generate_ok(&[
+        "--country",
+        "DE",
+        "--ca-country",
+        "FR",
+        "--org",
+        "Shared",
+        "--srv-org",
+        "ServerOrg",
+        "--state",
+        "SharedST",
+        "--ca-state",
+        "CaST",
+        "--city",
+        "SharedCity",
+        "--srv-city",
+        "SrvCity",
+        "--common-name",
+        "Shared CA",
+        "--srv-common-name",
+        "app.test",
+        "--expire",
+        "365",
+        "--srv-expire",
+        "30",
+        "--ca-expire",
+        "730",
+    ]);
+    assert_eq!(
+        subject_attributes(&dir.path().join("ca-cert.pem")),
+        attrs(&[
+            ("C", "FR"),
+            ("ST", "CaST"),
+            ("L", "SharedCity"),
+            ("O", "Shared"),
+            ("CN", "Shared CA"),
+        ])
+    );
+    assert_eq!(
+        subject_attributes(&dir.path().join("server-cert.pem")),
+        attrs(&[
+            ("C", "DE"),
+            ("ST", "SharedST"),
+            ("L", "SrvCity"),
+            ("O", "ServerOrg"),
+            ("CN", "app.test"),
+        ])
+    );
+    let leaf = dir.path().join("server-cert.pem");
+    let ca = dir.path().join("ca-cert.pem");
+    assert!(valid_in_days(&leaf, 29), "leaf should be valid at 29 days");
+    assert!(!valid_in_days(&leaf, 30), "leaf should expire by 30 days");
+    assert!(valid_in_days(&ca, 729), "CA should be valid at 729 days");
+    assert!(!valid_in_days(&ca, 730), "CA should expire by 730 days");
+
+    // And overriding only the CA common name keeps --common-name on the server
+    let dir2 = generate_ok(&[
+        "--common-name",
+        "app.test",
+        "--ca-common-name",
+        "Custom CA",
+        "--org",
+        "Acme",
+        "--country",
+        "US",
+    ]);
+    assert_eq!(
+        subject_attributes(&dir2.path().join("ca-cert.pem")),
+        attrs(&[("C", "US"), ("O", "Acme"), ("CN", "Custom CA")])
+    );
+    assert_eq!(
+        subject_attributes(&dir2.path().join("server-cert.pem")),
+        attrs(&[("C", "US"), ("O", "Acme"), ("CN", "app.test")])
+    );
+}
+
+#[test]
+fn test_existing_later_file_leaves_no_partial_outputs() {
+    // If server-cert.pem already exists and --force is not given, running
+    // must fail without first writing ca-key.pem, ca-cert.pem, or
+    // server-key.pem into the directory.
+    let temp = tempfile::tempdir().unwrap();
+    let existing = temp.path().join("server-cert.pem");
+    std::fs::write(&existing, b"keep me").unwrap();
+
+    let output = run_in_dir(temp.path(), &[]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("already exists"), "got: {stderr}");
+
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+    for name in ["ca-key.pem", "ca-cert.pem", "server-key.pem"] {
+        assert!(
+            !temp.path().join(name).exists(),
+            "{name} should not be created when another output already exists"
+        );
+    }
+}
+
+#[test]
+fn test_empty_out_dir_and_out_zip_rejected() {
+    for (flag, args) in [
+        ("--out-dir", &["--out-dir", ""][..]),
+        ("--out-zip", &["--out-zip", ""][..]),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let output = run_in_dir(temp.path(), args);
+        assert!(!output.status.success(), "{flag} \"\" should be rejected");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(flag),
+            "error should name {flag}, got: {stderr}"
+        );
+    }
 }

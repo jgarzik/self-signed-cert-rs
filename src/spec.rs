@@ -24,13 +24,47 @@ use std::path::PathBuf;
 ///
 /// `None` omits the attribute.  Attributes are emitted in the order the
 /// fields are declared, which is the conventional C, ST, L, O, CN order.
-#[derive(PartialEq, Eq)]
 pub(crate) struct Subject {
     pub(crate) country: Option<String>,
     pub(crate) state: Option<String>,
     pub(crate) locality: Option<String>,
     pub(crate) organization: Option<String>,
     pub(crate) common_name: Option<String>,
+}
+
+impl Subject {
+    /// Whether two subjects match under RFC 5280 section 7.1 name comparison.
+    ///
+    /// X.509 compares directory-string attributes case-insensitively with
+    /// leading and trailing whitespace removed and internal whitespace runs
+    /// collapsed to a single space.  Byte-exact equality would miss pairs
+    /// like `CN=Foo.Test` and `CN=foo.test` that path validators still treat
+    /// as self-issued.
+    pub(crate) fn same_x509_name(&self, other: &Self) -> bool {
+        fn same_attr(a: Option<&str>, b: Option<&str>) -> bool {
+            match (a, b) {
+                (None, None) => true,
+                (Some(x), Some(y)) => normalize_dn_value(x) == normalize_dn_value(y),
+                _ => false,
+            }
+        }
+
+        same_attr(self.country.as_deref(), other.country.as_deref())
+            && same_attr(self.state.as_deref(), other.state.as_deref())
+            && same_attr(self.locality.as_deref(), other.locality.as_deref())
+            && same_attr(self.organization.as_deref(), other.organization.as_deref())
+            && same_attr(self.common_name.as_deref(), other.common_name.as_deref())
+    }
+}
+
+/// Normalize one DN attribute value for RFC 5280 7.1 comparison: trim,
+/// collapse runs of whitespace to a single space, and fold case.
+fn normalize_dn_value(value: &str) -> String {
+    value
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The root CA certificate

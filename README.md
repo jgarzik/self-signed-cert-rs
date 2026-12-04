@@ -67,7 +67,7 @@ wrote 4 files to .:
 
   key algorithm  ECDSA P-256
   server names   DNS:localhost, IP:127.0.0.1, IP:::1
-  server cert    expires 2027-06-21 02:24:32 UTC
+  server cert    expires 2027-03-13 02:24:32 UTC
   root CA        expires 2036-12-01 02:24:32 UTC
 ```
 
@@ -120,8 +120,10 @@ $ self-signed-cert --csr-out server-csr.pem --ca-key-out ""
 
 ## Output files
 
-Written with restrictive permissions: private keys are mode `0400`, everything
-else `0444`.  Keys are unencrypted PKCS#8 PEM (`BEGIN PRIVATE KEY`).
+Written with restrictive permissions on Unix: private keys are mode `0400`,
+everything else `0444` (on Windows, loose files inherit directory ACLs, while
+`--out-zip` entries still record Unix permission bits).  Keys are unencrypted
+PKCS#8 PEM (`BEGIN PRIVATE KEY`).
 
 Existing files are never overwritten unless `--force` is given.
 
@@ -170,11 +172,11 @@ care.
 | Identity location | Subject alternative name | [RFC 9525](https://www.rfc-editor.org/info/rfc9525/) (2023) removed the common name from hostname matching. The common name is retained for readability and copied into the SAN; it is omitted when it would not fit (64 characters), or when the server has no DNS name and the root is name-constrained, since OpenSSL would check an address there against the DNS constraints. |
 | Server subject | `CN=` the first name only | The CA/Browser Forum leaf profile (BR 7.1.2.7.2) for domain-validated certificates.  `--srv-*` options add organization and locality fields if you want them. |
 | Root subject | `C=US, O=self-signed-cert, CN=self-signed-cert local CA` | BR 7.1.2.10.2 requires country, organization and common name on a CA, and a recognizable name makes the root easy to find, and remove, in a trust store. |
-| Server cert validity | 199 days | The CA/Browser Forum maximum for publicly trusted certificates issued from 2026-03-15 ([BR 6.3.2](https://github.com/cabforum/servercert/blob/main/docs/BR.md), ballot SC-081), so the certificate behaves like a real one.  No client enforces that schedule on a private root, but Apple rejects privately rooted server certificates beyond 825 days. |
+| Server cert validity | 99 days | Matches the CA/Browser Forum maximum for publicly trusted certificates issued from 2027-03-15 (100 days hard cap, 99 recommended under [BR 6.3.2](https://github.com/cabforum/servercert/blob/main/docs/BR.md), ballot SC-081; dropping further to 46/47 days on 2029-03-15), so the certificate behaves like a real one.  No client enforces that schedule on a private root, but Apple rejects privately rooted server certificates beyond 825 days. |
 | Root CA validity | 3650 days | The CA must outlive the certificates it signs. |
 | `notBefore` | one hour in the past | Tolerates a client whose clock trails the generating host. |
 | Serial numbers | 128 random bits | RFC 5280 requires a positive integer; CA/Browser Forum baseline requirement 7.1 requires at least 64 bits of CSPRNG output. |
-| Leaf key usage | `digitalSignature` (+ `keyEncipherment` for RSA) | CA/Browser Forum BR 7.1.2.7.11.  `keyEncipherment` lets an RSA certificate serve TLS 1.2 RSA key exchange, which Chrome has refused without it since version 124. |
+| Leaf key usage | `digitalSignature` | CA/Browser Forum BR 7.1.2.7.11 marks combining `digitalSignature` and `keyEncipherment` on RSA leaves as `NOT RECOMMENDED`; TLS 1.3 and forward-secret TLS 1.2 (RFC 9325) use `digitalSignature` only across all key algorithms. |
 | Leaf extended key usage | `serverAuth` (+ `clientAuth` with `--client-auth`) | Publicly trusted certificates issued from 2027-03-15 must be serverAuth only (Chrome Root Program policy 1.8). |
 | Leaf basic constraints | `CA:FALSE`, critical | Optional for a leaf, but stated explicitly so no reader of the certificate has to infer it; BR 7.1.2.7.8 requires it critical when present. |
 | Key identifiers | SHA-256 of the public key, truncated to 160 bits | RFC 7093 method 1.  The leaf carries an authority key identifier, which Python 3.13's strict verification requires, and no subject key identifier (BR 7.1.2.7.6). |
@@ -185,7 +187,7 @@ care.
 
 A larger RSA modulus is **not** a post-quantum hedge.  Shor's algorithm is
 polynomial in key length, so RSA-4096 buys hours over RSA-2048 against a
-capable quantum adversary, not security.  [NIST IR 8547](https://nvlpubs.nist.gov/nistpubs/ir/2024/NIST.IR.8547.ipd.pdf)
+capable quantum adversary, not security.  [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final)
 deprecates RSA and ECDSA alike after 2030 and disallows them after 2035
 *regardless of key size*.
 
@@ -307,19 +309,15 @@ Options:
           Server cert: organization
 
       --srv-expire <SRV_EXPIRE>
-          Server cert: days until expiration
+          Server cert: days until expiration [default: 99]
           
           The default is the CA/Browser Forum's limit for publicly trusted certificates.  Apple platforms reject privately-rooted server certificates valid for more than 825 days.
-          
-          [default: 199]
 
       --ca-common-name <CA_COMMON_NAME>
           CA cert: common name, at most 64 characters [default: self-signed-cert local CA]
 
       --ca-country <CA_COUNTRY>
-          CA cert: country code
-          
-          [default: US]
+          CA cert: country code [default: US]
 
       --ca-state <CA_STATE>
           CA cert: state or province
@@ -336,9 +334,7 @@ Options:
           By default the root carries name constraints permitting only the server certificate's DNS names (and their subdomains) and IP addresses, so a leaked CA key cannot mint a TLS certificate for any other site.  Pass this to sign other names with the CA key later.
 
       --ca-expire <CA_EXPIRE>
-          CA cert: days until expiration
-          
-          [default: 3650]
+          CA cert: days until expiration [default: 3650]
 
       --common-name <COMMON_NAME>
           common name: Default set for both CA and server certs
