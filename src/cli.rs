@@ -111,7 +111,11 @@ pub(crate) struct Args {
     pub(crate) srv_org: Option<String>,
 
     /// Server cert: days until expiration
-    #[arg(long, default_value_t = 397, value_parser = parse_days)]
+    ///
+    /// The default is the CA/Browser Forum's limit for publicly trusted
+    /// certificates.  Apple platforms reject privately-rooted server
+    /// certificates valid for more than 825 days.
+    #[arg(long, default_value_t = 199, value_parser = parse_days)]
     pub(crate) srv_expire: u32,
 
     /// CA cert: common name, at most 64 characters

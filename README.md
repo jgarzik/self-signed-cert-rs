@@ -126,7 +126,7 @@ vouch for any name, so do not leave test roots installed.
 | Key algorithm | ECDSA P-256 | Mozilla's [Server Side TLS](https://ssl-config.mozilla.org/) "Modern" profile is ECDSA P-256/P-384 only. Smaller and faster than RSA at equivalent strength. |
 | Server names | `localhost`, `127.0.0.1`, `::1` | Covers every way a test client reaches a local server. Addresses are emitted as `iPAddress`, which is the only form a strict client will match. |
 | Identity location | Subject alternative name | [RFC 9525](https://www.rfc-editor.org/info/rfc9525/) (2023) removed the common name from hostname matching. The common name is retained for readability and copied into the SAN. |
-| Server cert validity | 397 days | Under the 825-day ceiling Apple enforces on TLS server certificates even under a privately added root. |
+| Server cert validity | 199 days | The CA/Browser Forum maximum for publicly trusted certificates issued from 2026-03-15 ([BR 6.3.2](https://github.com/cabforum/servercert/blob/main/docs/BR.md), ballot SC-081), so the certificate behaves like a real one.  No client enforces that schedule on a private root, but Apple rejects privately rooted server certificates beyond 825 days. |
 | Root CA validity | 3650 days | The CA must outlive the certificates it signs. |
 | `notBefore` | one hour in the past | Tolerates a client whose clock trails the generating host. |
 | Serial numbers | 128 random bits | RFC 5280 requires a positive integer; CA/Browser Forum baseline requirement 7.1 requires at least 64 bits of CSPRNG output. |
@@ -247,7 +247,9 @@ Options:
       --srv-expire <SRV_EXPIRE>
           Server cert: days until expiration
           
-          [default: 397]
+          The default is the CA/Browser Forum's limit for publicly trusted certificates.  Apple platforms reject privately-rooted server certificates valid for more than 825 days.
+          
+          [default: 199]
 
       --ca-common-name <CA_COMMON_NAME>
           CA cert: common name, at most 64 characters [default: self-signed-cert local CA]
