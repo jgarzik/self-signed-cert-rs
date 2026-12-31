@@ -26,7 +26,7 @@ zero configuration.
 Each [GitHub Release](https://github.com/jgarzik/self-signed-cert-rs/releases)
 ships prebuilt packages and archives:
 
-- Linux x86-64: `.tar.gz`, Debian `.deb`, and RPM `.rpm`
+- Linux x86-64 (static musl): `.tar.gz`, Debian `.deb`, and RPM `.rpm`
 - Windows x86-64: `self-signed-cert-VERSION-win64.zip` (static CRT; needs no
   Visual C++ Redistributable, though Windows SmartScreen may warn because the
   binary is unsigned)

@@ -31,8 +31,14 @@ LICENSE_SPDX = "MIT"
 SEMVER_RE = re.compile(r"^v?(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?$")
 
 
-def parse_version(raw: str) -> tuple[str, str, str, str]:
-    """Return (clean_ver, deb_ver, rpm_ver, rpm_rel) from a SemVer string."""
+def parse_version(raw: str) -> tuple[str, str, str, str, str]:
+    """Return (clean, deb_ver, deb_file_ver, rpm_ver, rpm_rel) from SemVer.
+
+    Debian control `Version` uses '~' before prerelease identifiers so dpkg
+    sorts prereleases below the final release.  The `.deb` output filename
+    omits '~' because GitHub Releases rewrites '~' to '.' in uploaded asset
+    names, which would break `SHA256SUMS` verification.
+    """
     match = SEMVER_RE.match(raw.strip())
     if not match:
         raise ValueError(
@@ -42,16 +48,61 @@ def parse_version(raw: str) -> tuple[str, str, str, str]:
     base, pre = match.group(1), match.group(2)
     if pre:
         clean = f"{base}-{pre}"
-        # Debian sorts '~' before release; RPM uses 0.1.<pre> in Release.
         deb_ver = f"{base}~{pre.replace('-', '.')}-1"
+        deb_file_ver = f"{clean}-1"
         rpm_ver = base
         rpm_rel = f"0.1.{re.sub(r'[^0-9A-Za-z.]', '.', pre)}"
     else:
         clean = base
         deb_ver = f"{base}-1"
+        deb_file_ver = deb_ver
         rpm_ver = base
         rpm_rel = "1"
-    return clean, deb_ver, rpm_ver, rpm_rel
+    return clean, deb_ver, deb_file_ver, rpm_ver, rpm_rel
+
+
+def is_dynamically_linked(binary: Path) -> bool:
+    """Return True if the ELF binary declares a dynamic loader (PT_INTERP)."""
+    out = subprocess.run(
+        ["readelf", "-l", str(binary)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return "INTERP" in out.stdout
+
+
+def detect_deb_depends(binary: Path) -> str | None:
+    """Compute Debian `Depends` from actual binary linkage.
+
+    Static binaries (e.g. musl) have no shared library dependencies; dynamic
+    binaries derive exact library/symbol floors via `dpkg-shlibdeps` so the
+    package never under-declares its glibc requirement.
+    """
+    if not is_dynamically_linked(binary):
+        return None
+
+    with tempfile.TemporaryDirectory(prefix="ssc-shlibs-") as tmp:
+        tmp_path = Path(tmp)
+        (tmp_path / "debian").mkdir()
+        (tmp_path / "debian" / "control").write_text(
+            f"Source: {PACKAGE_NAME}\n\n"
+            f"Package: {PACKAGE_NAME}\n"
+            "Architecture: amd64\n",
+            encoding="utf-8",
+        )
+        out = subprocess.run(
+            ["dpkg-shlibdeps", "-O", str(binary)],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        for line in out.stdout.splitlines():
+            if line.startswith("shlibs:Depends="):
+                deps = line.split("=", 1)[1].strip()
+                return deps or None
+    return None
 
 
 def build_tarball(
@@ -86,8 +137,10 @@ def build_deb(
     license_file: Path,
     out_dir: Path,
     deb_ver: str,
+    deb_file_ver: str,
 ) -> Path:
-    out_path = out_dir / f"{PACKAGE_NAME}_{deb_ver}_amd64.deb"
+    out_path = out_dir / f"{PACKAGE_NAME}_{deb_file_ver}_amd64.deb"
+    depends = detect_deb_depends(binary)
     with tempfile.TemporaryDirectory(prefix="ssc-deb-") as tmp:
         root = Path(tmp) / "pkg"
         bin_dir = root / "usr/bin"
@@ -114,19 +167,25 @@ def build_deb(
             )
             // 1024,
         )
-        control = (
-            f"Package: {PACKAGE_NAME}\n"
-            f"Version: {deb_ver}\n"
-            f"Section: utils\n"
-            f"Priority: optional\n"
-            f"Architecture: amd64\n"
-            f"Installed-Size: {installed_kib}\n"
-            f"Depends: libc6 (>= 2.34), libgcc-s1\n"
-            f"Maintainer: {MAINTAINER}\n"
-            f"Homepage: {HOMEPAGE}\n"
-            f"Description: {SUMMARY}\n"
-            f" {DESCRIPTION}\n"
+        control_lines = [
+            f"Package: {PACKAGE_NAME}",
+            f"Version: {deb_ver}",
+            "Section: utils",
+            "Priority: optional",
+            "Architecture: amd64",
+            f"Installed-Size: {installed_kib}",
+        ]
+        if depends:
+            control_lines.append(f"Depends: {depends}")
+        control_lines.extend(
+            [
+                f"Maintainer: {MAINTAINER}",
+                f"Homepage: {HOMEPAGE}",
+                f"Description: {SUMMARY}",
+                f" {DESCRIPTION}",
+            ]
         )
+        control = "\n".join(control_lines) + "\n"
         (debian_dir / "control").write_text(control, encoding="utf-8")
         os.chmod(debian_dir / "control", 0o644)
 
@@ -277,7 +336,9 @@ def main() -> int:
     if not (binary.stat().st_mode & stat.S_IXUSR):
         raise SystemExit(f"binary is not executable: {binary}")
 
-    clean_ver, deb_ver, rpm_ver, rpm_rel = parse_version(args.version)
+    clean_ver, deb_ver, deb_file_ver, rpm_ver, rpm_rel = parse_version(
+        args.version
+    )
     args.out_dir.mkdir(parents=True, exist_ok=True)
     out_dir = args.out_dir.resolve()
 
@@ -292,7 +353,11 @@ def main() -> int:
             build_tarball(binary, readme, license_file, out_dir, clean_ver)
         )
     if "deb" in formats:
-        built.append(build_deb(binary, readme, license_file, out_dir, deb_ver))
+        built.append(
+            build_deb(
+                binary, readme, license_file, out_dir, deb_ver, deb_file_ver
+            )
+        )
     if "rpm" in formats:
         built.append(
             build_rpm(binary, readme, license_file, out_dir, rpm_ver, rpm_rel)
