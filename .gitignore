@@ -2,4 +2,6 @@
 
 *.pem
 *.zip
+__pycache__/
+*.pyc
 
