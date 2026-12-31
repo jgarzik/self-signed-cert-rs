@@ -24,21 +24,32 @@ zero configuration.
 ## Download
 
 Each [GitHub Release](https://github.com/jgarzik/self-signed-cert-rs/releases)
-carries a prebuilt Windows x86-64 executable,
-`self-signed-cert-VERSION-win64.zip`.  It needs no Visual C++
-Redistributable.  The release lists its SHA-256 checksum in `SHA256SUMS`,
-and a build-provenance attestation proves it was built by this repository's
-release workflow:
+ships prebuilt packages and archives:
 
-```
-$ gh attestation verify self-signed-cert-VERSION-win64.zip --repo jgarzik/self-signed-cert-rs
+- Linux x86-64: `.tar.gz`, Debian `.deb`, and RPM `.rpm`
+- Windows x86-64: `self-signed-cert-VERSION-win64.zip` (static CRT; needs no
+  Visual C++ Redistributable, though Windows SmartScreen may warn because the
+  binary is unsigned)
+- Container image: `ghcr.io/jgarzik/self-signed-cert:VERSION`
+
+Every release lists SHA-256 checksums in `SHA256SUMS` and publishes signed
+build-provenance attestations for all release packages and the container image:
+
+```sh
+gh attestation verify self-signed-cert-VERSION-win64.zip \
+    --repo jgarzik/self-signed-cert-rs
 ```
 
-The executable is not code-signed, so Windows SmartScreen may warn on first
-run.  On other platforms, build from source:
+Run the container image against the current directory:
 
+```sh
+docker run --rm -v "$PWD:/work" ghcr.io/jgarzik/self-signed-cert:latest
 ```
-$ cargo install --locked --git https://github.com/jgarzik/self-signed-cert-rs
+
+On other platforms, build from source:
+
+```sh
+cargo install --locked --git https://github.com/jgarzik/self-signed-cert-rs
 ```
 
 ## Requirements
@@ -57,7 +68,7 @@ under that name — macOS ships LibreSSL, which is not sufficient.
 
 ## Example invocation
 
-```
+```text
 $ self-signed-cert
 wrote 4 files to .:
   ca-key.pem       0400  root CA private key
@@ -65,57 +76,62 @@ wrote 4 files to .:
   server-key.pem   0400  server private key
   server-cert.pem  0444  server certificate
 
-  key algorithm  ECDSA P-256
+  key algorithm  ECDSA P-384
   server names   DNS:localhost, IP:127.0.0.1, IP:::1
-  server cert    expires 2027-03-13 02:24:32 UTC
-  root CA        expires 2036-12-01 02:24:32 UTC
+  server cert    expires 2027-04-09 18:00:00 UTC
+  root CA        expires 2036-12-28 18:00:00 UTC
 ```
 
 The result works out of the box for a local test server reached by name or
 by address, over either IP version:
 
-```
-$ openssl s_server -cert server-cert.pem -key server-key.pem -accept 8443
-$ curl --cacert ca-cert.pem https://localhost:8443/
-$ curl --cacert ca-cert.pem https://127.0.0.1:8443/
+```sh
+openssl s_server -cert server-cert.pem -key server-key.pem -accept 8443
+curl --cacert ca-cert.pem https://localhost:8443/
+curl --cacert ca-cert.pem https://127.0.0.1:8443/
 ```
 
 ## Common tasks
 
 Cover extra names — IP addresses and DNS names are told apart automatically:
 
-```
-$ self-signed-cert --san api.test --san 10.0.0.7 --san fd00::1
-```
-
-Pick a different key algorithm:
-
-```
-$ self-signed-cert --key-alg ecdsa-p384
-$ self-signed-cert --key-alg rsa --rsa-bits 4096
+```sh
+self-signed-cert --san api.test --san 10.0.0.7 --san fd00::1
 ```
 
-Ed25519 suits non-browser clients (Go, rustls, OpenSSL); no browser accepts
-it in a certificate.  The `ml-dsa-*` algorithms are for post-quantum testing;
-see below.
+Pick a different key algorithm (`ecdsa-p384` is the default):
+
+```sh
+self-signed-cert --key-alg ecdsa-p521
+self-signed-cert --key-alg ml-dsa-65
+self-signed-cert --key-alg ml-dsa-87
+self-signed-cert --key-alg rsa --rsa-bits 4096
+```
+
+`ecdsa-p256` and `ed25519` remain available for legacy or interoperability
+testing, but both emit a non-fatal warning under the Dec 2026 USG/NSA
+guidance (and no browser accepts Ed25519 in a certificate).  See
+[Post-quantum guidance and key algorithms](#post-quantum-guidance-and-key-algorithms)
+below.
 
 Test mutual TLS -- the certificate then authenticates either side:
 
-```
-$ self-signed-cert --client-auth
-$ curl --cacert ca-cert.pem --cert server-cert.pem --key server-key.pem https://localhost:8443/
+```sh
+self-signed-cert --client-auth
+curl --cacert ca-cert.pem --cert server-cert.pem --key server-key.pem \
+    https://localhost:8443/
 ```
 
 Bundle everything into one archive, and overwrite a previous run:
 
-```
-$ self-signed-cert --out-zip certs.zip --force
+```sh
+self-signed-cert --out-zip certs.zip --force
 ```
 
 Suppress an output file by giving it an empty name:
 
-```
-$ self-signed-cert --csr-out server-csr.pem --ca-key-out ""
+```sh
+self-signed-cert --csr-out server-csr.pem --ca-key-out ""
 ```
 
 ## Output files
@@ -135,17 +151,17 @@ same per-entry permissions; `--out-dir` then applies only to loose output.
 The generated root CA is not trusted by anything until you say so.  To trust
 it system-wide for testing:
 
-```
+```sh
 # Debian/Ubuntu
-$ sudo cp ca-cert.pem /usr/local/share/ca-certificates/self-signed-test.crt
-$ sudo update-ca-certificates
+sudo cp ca-cert.pem /usr/local/share/ca-certificates/self-signed-test.crt
+sudo update-ca-certificates
 
 # Fedora/RHEL
-$ sudo cp ca-cert.pem /etc/pki/ca-trust/source/anchors/
-$ sudo update-ca-trust
+sudo cp ca-cert.pem /etc/pki/ca-trust/source/anchors/
+sudo update-ca-trust
 
 # macOS
-$ sudo security add-trusted-cert -d -r trustRoot \
+sudo security add-trusted-cert -d -r trustRoot \
     -k /Library/Keychains/System.keychain ca-cert.pem
 ```
 
@@ -167,7 +183,7 @@ care.
 
 | Setting | Default | Rationale |
 |---|---|---|
-| Key algorithm | ECDSA P-256 | Mozilla's [Server Side TLS](https://ssl-config.mozilla.org/) "Modern" profile is ECDSA P-256/P-384 only. Smaller and faster than RSA at equivalent strength. |
+| Key algorithm | ECDSA P-384 | Aligns with the Dec 2026 [NSA/USG Follow-Up Joint Statement on Post-Quantum Cryptography](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4687735/usg-follow-up-joint-statement-on-post-quantum-cryptography/), which keeps P-384 and P-521 as interim classical curves while flagging P-256 and Ed25519 for accelerated replacement. Widely supported, and smaller and faster than RSA at equivalent strength. |
 | Server names | `localhost`, `127.0.0.1`, `::1` | Covers every way a test client reaches a local server. Addresses are emitted as `iPAddress`, which is the only form a strict client will match. |
 | Identity location | Subject alternative name | [RFC 9525](https://www.rfc-editor.org/info/rfc9525/) (2023) removed the common name from hostname matching. The common name is retained for readability and copied into the SAN; it is omitted when it would not fit (64 characters), or when the server has no DNS name and the root is name-constrained, since OpenSSL would check an address there against the DNS constraints. |
 | Server subject | `CN=` the first name only | The CA/Browser Forum leaf profile (BR 7.1.2.7.2) for domain-validated certificates.  `--srv-*` options add organization and locality fields if you want them. |
@@ -183,30 +199,47 @@ care.
 | CA basic constraints | `CA:TRUE, pathlen:0` | This CA signs end-entity certificates only.  The BR root profile (7.1.2.1) says a root SHOULD NOT carry a path length; for a throwaway root that never delegates, the tighter limit is worth the deviation. |
 | CA name constraints | the server certificate's names | A trusted test root can vouch only for what it was made for.  A name type the server does not use is excluded entirely, as the CA/Browser Forum requires of a technically constrained CA (BR 7.1.2.10.8). |
 
-### On RSA key size and quantum resistance
+### Post-quantum guidance and key algorithms
 
-A larger RSA modulus is **not** a post-quantum hedge.  Shor's algorithm is
-polynomial in key length, so RSA-4096 buys hours over RSA-2048 against a
-capable quantum adversary, not security.  [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final)
-deprecates RSA and ECDSA alike after 2030 and disallows them after 2035
-*regardless of key size*.
+In December 2026, the
+[USG Follow-Up Joint Statement on Post-Quantum Cryptography](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4687735/usg-follow-up-joint-statement-on-post-quantum-cryptography/)
+(NSA, CISA, NIST, ODNI, and ONCD) raised the urgency of post-quantum
+migration and prioritized replacing prime-field elliptic curves other than
+P-384 or P-521 — explicitly including P-256 and Ed25519 — along with DSA,
+deprecated DH groups, and pairing-based schemes.
 
-Certificate signatures are also the least urgent part of that migration.
-Unlike key exchange, a signature cannot be harvested now and forged later —
-it only has to hold during the handshake.  The urgent post-quantum work is
-hybrid key exchange (`X25519MLKEM768`), which is a TLS server setting, not a
-property of any certificate this tool emits.
+- **Classical interim default:** use `ecdsa-p384` (the default) or
+  `ecdsa-p521`.  Both remain widely supported and stay on the stronger side
+  of the Dec 2026 interim guidance.
+- **P-256 and Ed25519:** `--key-alg ecdsa-p256` and `--key-alg ed25519`
+  remain supported for legacy testing and emit a non-fatal warning on stderr.
+  Google Chrome also plans to stop trusting **P-256 CA keys** in public
+  WebPKI chains starting 2027-03-15; locally trusted private roots are
+  outside the public Chrome Root Store policy, but aligning the default to
+  P-384 avoids carrying forward a deprecated curve.
+- **Hybrid key exchange first:** unlike key exchange, a certificate
+  signature cannot be harvested now and forged later — it only has to hold
+  during the handshake.  Enabling hybrid key exchange (`X25519MLKEM768`) on
+  your TLS stack is the highest-priority immediate post-quantum step; that
+  is a server/client TLS setting, not a property of certificates generated
+  by this tool.
+- **RSA key size:** a larger RSA modulus is **not** a post-quantum hedge.
+  Shor's algorithm is polynomial in key length, so RSA-4096 buys hours over
+  RSA-2048 against a capable quantum adversary, not security.
+  [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final) deprecates RSA
+  and ECDSA alike after 2030 and disallows them after 2035 *regardless of
+  key size*.
+- **Pure post-quantum certificates:** genuine post-quantum certificates mean
+  ML-DSA (FIPS 204), carried in X.509 per
+  [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881.html).  Use
+  `--key-alg ml-dsa-65` or `--key-alg ml-dsa-87` (or `ml-dsa-44`) to test
+  pure post-quantum TLS 1.3 stacks under a private root.  As of late 2026,
+  pure ML-DSA certificates work with TLS 1.3 only and are accepted by
+  OpenSSL 3.5+, Go 1.27+, rustls with `aws-lc-rs`, and Chrome 150+ for
+  private roots (not yet Safari or Firefox outside Nightly).  Public WebPKI
+  is moving toward Merkle Tree Certificates rather than ML-DSA in X.509.
 
-Genuine post-quantum certificates mean ML-DSA (FIPS 204), carried in X.509
-as [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) specifies.
-`--key-alg ml-dsa-44|ml-dsa-65|ml-dsa-87` generates them, for testing
-post-quantum TLS stacks under a private root.  They work with TLS 1.3 only,
-and as of late 2026 are accepted by OpenSSL 3.5+, Go 1.27+, rustls with
-aws-lc-rs, and Chrome 150+ for private roots; not by Safari or by Firefox
-outside Nightly.  Browsers' route for *public* post-quantum authentication
-is Merkle Tree Certificates, not ML-DSA in X.509.
-
-## Command Line Interface
+## Command line interface
 
 The CLI interface is described via `--help`:
 
