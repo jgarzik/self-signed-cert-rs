@@ -564,14 +564,14 @@ pub(crate) fn warn_about_key_alg(key: KeyConfig) {
         KeyAlg::EcdsaP256 => eprintln!(
             "warning: ecdsa-p256 is flagged for accelerated replacement by \
              Dec 2026 USG/NSA PQC guidance (and Chrome distrusts P-256 CA \
-             keys in public chains from 2027-03-15); prefer ecdsa-p384, \
-             ecdsa-p521, or ml-dsa-65/ml-dsa-87"
+             keys in public chains from 2027-03-15); prefer ecdsa-p384 \
+             (or ml-dsa-65/ml-dsa-87 for private PQC roots)"
         ),
         KeyAlg::Ed25519 => eprintln!(
             "warning: ed25519 is flagged for accelerated replacement by \
              Dec 2026 USG/NSA PQC guidance (and is not accepted by \
-             browsers); prefer ecdsa-p384, ecdsa-p521, or \
-             ml-dsa-65/ml-dsa-87"
+             browsers); prefer ecdsa-p384 (or ecdsa-p521 / ml-dsa-65 / \
+             ml-dsa-87 for non-browser stacks)"
         ),
         KeyAlg::EcdsaP384
         | KeyAlg::EcdsaP521

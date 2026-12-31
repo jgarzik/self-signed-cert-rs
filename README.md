@@ -40,10 +40,12 @@ gh attestation verify self-signed-cert-VERSION-win64.zip \
     --repo jgarzik/self-signed-cert-rs
 ```
 
-Run the container image against the current directory:
+Run the container image against the current directory (pass `--user` so
+generated `0400` private keys are owned by and readable by your host user):
 
 ```sh
-docker run --rm -v "$PWD:/work" ghcr.io/jgarzik/self-signed-cert:latest
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" \
+    ghcr.io/jgarzik/self-signed-cert:latest
 ```
 
 On other platforms, build from source:
@@ -208,9 +210,12 @@ migration and prioritized replacing prime-field elliptic curves other than
 P-384 or P-521 — explicitly including P-256 and Ed25519 — along with DSA,
 deprecated DH groups, and pairing-based schemes.
 
-- **Classical interim default:** use `ecdsa-p384` (the default) or
-  `ecdsa-p521`.  Both remain widely supported and stay on the stronger side
-  of the Dec 2026 interim guidance.
+- **Classical interim default:** use `ecdsa-p384` (the default) for browser
+  and general TLS compatibility.  `ecdsa-p521` is also available for
+  stronger classical security under the Dec 2026 interim guidance, but
+  Chrome/Chromium (BoringSSL) does not support P-521 (`secp521r1`) in TLS
+  certificates; use `ecdsa-p521` only with non-Chrome clients (OpenSSL,
+  rustls, Go, Firefox, Safari).
 - **P-256 and Ed25519:** `--key-alg ecdsa-p256` and `--key-alg ed25519`
   remain supported for legacy testing and emit a non-fatal warning on stderr.
   Google Chrome also plans to stop trusting **P-256 CA keys** in public
@@ -300,7 +305,7 @@ Options:
 
           Possible values:
           - ecdsa-p384: NIST P-384, signed with SHA-384
-          - ecdsa-p521: NIST P-521, signed with SHA-512
+          - ecdsa-p521: NIST P-521, signed with SHA-512; not accepted by Chrome
           - ecdsa-p256: NIST P-256, signed with SHA-256; discouraged by Dec 2026 USG guidance
           - ed25519:    Edwards-curve DSA; not accepted by browsers, discouraged by Dec 2026 USG guidance
           - rsa:        RSA at --rsa-bits, signed with SHA-256

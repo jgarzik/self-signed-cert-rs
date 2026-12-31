@@ -27,7 +27,7 @@ use rustls_pki_types::PrivatePkcs8KeyDer;
 pub(crate) enum KeyAlg {
     /// NIST P-384, signed with SHA-384
     EcdsaP384,
-    /// NIST P-521, signed with SHA-512
+    /// NIST P-521, signed with SHA-512; not accepted by Chrome
     EcdsaP521,
     /// NIST P-256, signed with SHA-256; discouraged by Dec 2026 USG guidance
     EcdsaP256,

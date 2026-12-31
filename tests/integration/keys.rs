@@ -341,8 +341,9 @@ fn test_key_alg_ecdsa_p256_warns() {
     assert!(
         stderr.contains("warning:")
             && stderr.contains("ecdsa-p256")
-            && stderr.contains("ecdsa-p384"),
-        "ecdsa-p256 should emit a non-fatal warning naming stronger alternatives, got: {stderr}"
+            && stderr.contains("ecdsa-p384")
+            && !stderr.contains("ecdsa-p521"),
+        "ecdsa-p256 should warn and recommend ecdsa-p384 (not Chrome-incompatible ecdsa-p521), got: {stderr}"
     );
 
     for key in ["ca-key.pem", "server-key.pem"] {
