@@ -1,7 +1,7 @@
 //
 // src/keys.rs -- Key algorithms and private key generation
 //
-// Copyright (c) 2024 Jeff Garzik
+// Copyright (c) 2024-2026 Jeff Garzik
 //
 // This file is part of the self-signed-cert software project covered under
 // the MIT License.  For the full license text, please see the LICENSE
@@ -44,6 +44,7 @@ pub(crate) enum KeyAlg {
 }
 
 /// Fully resolved key settings
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KeyConfig {
     pub(crate) alg: KeyAlg,
     pub(crate) rsa_bits: u32,
@@ -51,7 +52,7 @@ pub(crate) struct KeyConfig {
 
 impl KeyConfig {
     /// Human-readable name for the summary
-    pub(crate) fn describe(&self) -> String {
+    pub(crate) fn describe(self) -> String {
         match self.alg {
             KeyAlg::EcdsaP256 => String::from("ECDSA P-256"),
             KeyAlg::EcdsaP384 => String::from("ECDSA P-384"),
@@ -118,7 +119,9 @@ pub(crate) fn resolve_key_config(
 ///
 /// Each ECDSA curve is paired with the hash of matching strength, as CA/Browser
 /// Forum BR 7.1.3.2 requires; `EdDSA` and ML-DSA hash internally.
-pub(crate) fn signature_algorithm(cfg: &KeyConfig) -> &'static SignatureAlgorithm {
+pub(crate) fn signature_algorithm(
+    cfg: KeyConfig,
+) -> &'static SignatureAlgorithm {
     match cfg.alg {
         KeyAlg::EcdsaP256 => &rcgen::PKCS_ECDSA_P256_SHA256,
         KeyAlg::EcdsaP384 => &rcgen::PKCS_ECDSA_P384_SHA384,
@@ -131,9 +134,14 @@ pub(crate) fn signature_algorithm(cfg: &KeyConfig) -> &'static SignatureAlgorith
 }
 
 /// Generate a fresh private key
-pub(crate) fn generate_private_key(cfg: &KeyConfig) -> Result<KeyPair, rcgen::Error> {
+pub(crate) fn generate_private_key(
+    cfg: KeyConfig,
+) -> Result<KeyPair, rcgen::Error> {
     match cfg.alg {
-        KeyAlg::Rsa => KeyPair::generate_rsa_for(signature_algorithm(cfg), rsa_key_size(cfg)?),
+        KeyAlg::Rsa => KeyPair::generate_rsa_for(
+            signature_algorithm(cfg),
+            rsa_key_size(cfg)?,
+        ),
         KeyAlg::Ed25519 => generate_ed25519_key(),
         KeyAlg::EcdsaP256
         | KeyAlg::EcdsaP384
@@ -145,7 +153,7 @@ pub(crate) fn generate_private_key(cfg: &KeyConfig) -> Result<KeyPair, rcgen::Er
 
 /// The RSA modulus size, in the form the key generator takes.  Only sizes
 /// from `RSA_KEY_SIZES` get past `parse_rsa_bits`.
-fn rsa_key_size(cfg: &KeyConfig) -> Result<RsaKeySize, rcgen::Error> {
+fn rsa_key_size(cfg: KeyConfig) -> Result<RsaKeySize, rcgen::Error> {
     RSA_KEY_SIZES
         .iter()
         .find(|(size, _)| *size == cfg.rsa_bits)

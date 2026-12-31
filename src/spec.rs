@@ -1,7 +1,7 @@
 //
 // src/spec.rs -- What to generate, fully resolved from the command line
 //
-// Copyright (c) 2024 Jeff Garzik
+// Copyright (c) 2024-2026 Jeff Garzik
 //
 // This file is part of the self-signed-cert software project covered under
 // the MIT License.  For the full license text, please see the LICENSE
@@ -24,6 +24,7 @@ use std::path::PathBuf;
 ///
 /// `None` omits the attribute.  Attributes are emitted in the order the
 /// fields are declared, which is the conventional C, ST, L, O, CN order.
+#[derive(Debug)]
 pub(crate) struct Subject {
     pub(crate) country: Option<String>,
     pub(crate) state: Option<String>,
@@ -44,7 +45,9 @@ impl Subject {
         fn same_attr(a: Option<&str>, b: Option<&str>) -> bool {
             match (a, b) {
                 (None, None) => true,
-                (Some(x), Some(y)) => normalize_dn_value(x) == normalize_dn_value(y),
+                (Some(x), Some(y)) => {
+                    normalize_dn_value(x) == normalize_dn_value(y)
+                }
                 _ => false,
             }
         }
@@ -52,8 +55,14 @@ impl Subject {
         same_attr(self.country.as_deref(), other.country.as_deref())
             && same_attr(self.state.as_deref(), other.state.as_deref())
             && same_attr(self.locality.as_deref(), other.locality.as_deref())
-            && same_attr(self.organization.as_deref(), other.organization.as_deref())
-            && same_attr(self.common_name.as_deref(), other.common_name.as_deref())
+            && same_attr(
+                self.organization.as_deref(),
+                other.organization.as_deref(),
+            )
+            && same_attr(
+                self.common_name.as_deref(),
+                other.common_name.as_deref(),
+            )
     }
 }
 
@@ -68,6 +77,7 @@ fn normalize_dn_value(value: &str) -> String {
 }
 
 /// The root CA certificate
+#[derive(Debug)]
 pub(crate) struct CaSpec {
     pub(crate) subject: Subject,
     /// The only names the root may vouch for, or `None` for no restriction
@@ -77,6 +87,7 @@ pub(crate) struct CaSpec {
 }
 
 /// The TLS server certificate, and the CSR it is issued from
+#[derive(Debug)]
 pub(crate) struct ServerSpec {
     pub(crate) subject: Subject,
     /// The names the certificate attests to; never empty
@@ -88,9 +99,10 @@ pub(crate) struct ServerSpec {
 }
 
 /// Where the results go.  A `None` file name suppresses that file.
+#[derive(Debug)]
 pub(crate) struct OutputSpec {
     pub(crate) dir: PathBuf,
-    pub(crate) zip: Option<String>,
+    pub(crate) zip: Option<PathBuf>,
     pub(crate) force: bool,
     pub(crate) quiet: bool,
     pub(crate) ca_key: Option<String>,
@@ -101,6 +113,7 @@ pub(crate) struct OutputSpec {
 }
 
 /// Everything one run generates
+#[derive(Debug)]
 pub(crate) struct Settings {
     pub(crate) key: KeyConfig,
     pub(crate) ca: CaSpec,

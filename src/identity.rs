@@ -1,7 +1,7 @@
 //
 // src/identity.rs -- Server identity: subject alternative names and common name
 //
-// Copyright (c) 2024 Jeff Garzik
+// Copyright (c) 2024-2026 Jeff Garzik
 //
 // This file is part of the self-signed-cert software project covered under
 // the MIT License.  For the full license text, please see the LICENSE
@@ -12,7 +12,7 @@ use crate::cli::UB_COMMON_NAME;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// One subject alternative name, already classified
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SanEntry {
     Dns(String),
     Ip(IpAddr),
@@ -186,6 +186,7 @@ pub(crate) fn san_warning(value: &str) -> Option<String> {
 }
 
 /// The names the server certificate will attest to
+#[derive(Debug)]
 pub(crate) struct Identity {
     /// `None` when no name short enough for the common-name bound was available
     pub(crate) common_name: Option<String>,
@@ -197,7 +198,10 @@ pub(crate) struct Identity {
 ///
 /// With nothing specified, cover every way a test client reaches a local
 /// server: by name, over IPv4, and over IPv6.
-pub(crate) fn resolve_identity(requested: &[String], common_name: Option<&str>) -> Identity {
+pub(crate) fn resolve_identity(
+    requested: &[String],
+    common_name: Option<&str>,
+) -> Identity {
     let mut sans: Vec<SanEntry> = Vec::with_capacity(requested.len());
     for raw in requested {
         let entry = SanEntry::parse(raw);

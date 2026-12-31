@@ -60,7 +60,10 @@ fn get_cert_text(cert_path: &std::path::Path) -> String {
 }
 
 /// Verify a certificate against a CA certificate
-fn verify_cert_chain(ca_path: &std::path::Path, cert_path: &std::path::Path) -> bool {
+fn verify_cert_chain(
+    ca_path: &std::path::Path,
+    cert_path: &std::path::Path,
+) -> bool {
     let output = Command::new(openssl_bin())
         .args([
             "verify",
@@ -137,7 +140,11 @@ fn get_csr_text(csr_path: &std::path::Path) -> String {
 ///
 /// Plain `openssl verify` ignores subject identity entirely, which is why a
 /// certificate carrying the wrong SAN type still passes it.
-fn verify_hostname(ca_path: &std::path::Path, cert_path: &std::path::Path, name: &str) -> bool {
+fn verify_hostname(
+    ca_path: &std::path::Path,
+    cert_path: &std::path::Path,
+    name: &str,
+) -> bool {
     Command::new(openssl_bin())
         .args([
             "verify",
@@ -154,7 +161,11 @@ fn verify_hostname(ca_path: &std::path::Path, cert_path: &std::path::Path, name:
 }
 
 /// Verify a certificate chain *and* that the leaf matches an IP address
-fn verify_ip(ca_path: &std::path::Path, cert_path: &std::path::Path, ip: &str) -> bool {
+fn verify_ip(
+    ca_path: &std::path::Path,
+    cert_path: &std::path::Path,
+    ip: &str,
+) -> bool {
     Command::new(openssl_bin())
         .args([
             "verify",
@@ -199,7 +210,8 @@ type DateTuple = (i32, u32, u32, u32, u32, u32);
 /// this in GMT, so a plain tuple compares correctly.
 fn parse_openssl_date(value: &str) -> DateTuple {
     const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+        "Nov", "Dec",
     ];
 
     let fields: Vec<&str> = value.split_whitespace().collect();
@@ -212,7 +224,9 @@ fn parse_openssl_date(value: &str) -> DateTuple {
         MONTHS
             .iter()
             .position(|m| *m == fields[0])
-            .unwrap_or_else(|| panic!("Unrecognized month in openssl date: {value}")),
+            .unwrap_or_else(|| {
+                panic!("Unrecognized month in openssl date: {value}")
+            }),
     )
     .expect("Month index always fits in u32")
         + 1;
@@ -297,9 +311,9 @@ fn cert_serial(cert_path: &std::path::Path) -> String {
 /// Pull the indented body of a named X.509 extension out of `openssl x509 -text`
 fn extension_value(cert_text: &str, ext_name: &str) -> String {
     let needle = format!("X509v3 {ext_name}:");
-    let hit = cert_text
-        .find(&needle)
-        .unwrap_or_else(|| panic!("Extension {ext_name:?} not present in certificate"));
+    let hit = cert_text.find(&needle).unwrap_or_else(|| {
+        panic!("Extension {ext_name:?} not present in certificate")
+    });
 
     // Rewind to the start of the line so the header's indentation is visible;
     // slicing at the match would report an indent of zero and swallow every
@@ -547,7 +561,8 @@ fn test_server_cert_has_subject_alt_name() {
 
 #[test]
 fn test_custom_common_name() {
-    let (temp_dir, output) = run_cert_generator(&["--common-name", "example.local"]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--common-name", "example.local"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -559,7 +574,8 @@ fn test_custom_common_name() {
 
     // Check that custom common name appears in the certificate
     assert!(
-        cert_text.contains("CN=example.local") || cert_text.contains("CN = example.local"),
+        cert_text.contains("CN=example.local")
+            || cert_text.contains("CN = example.local"),
         "Server certificate should have custom common name.\nCertificate:\n{cert_text}"
     );
 }
@@ -596,7 +612,8 @@ fn test_keys_are_valid_pem() {
         );
 
         // PKCS#8, unencrypted
-        let pem = std::fs::read_to_string(&key_path).expect("Failed to read key");
+        let pem =
+            std::fs::read_to_string(&key_path).expect("Failed to read key");
         assert!(
             pem.contains("-----BEGIN PRIVATE KEY-----"),
             "{key} should be an unencrypted PKCS#8 PEM"
@@ -611,7 +628,8 @@ fn test_keys_are_valid_pem() {
 
 #[test]
 fn test_csr_output_when_requested() {
-    let (temp_dir, output) = run_cert_generator(&["--csr-out", "server-csr.pem"]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--csr-out", "server-csr.pem"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -674,7 +692,8 @@ fn test_default_rsa_key_size_is_2048() {
 
 #[test]
 fn test_rsa_key_size_3072() {
-    let (temp_dir, output) = run_cert_generator(&["--key-alg", "rsa", "--rsa-bits", "3072"]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--key-alg", "rsa", "--rsa-bits", "3072"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -703,7 +722,8 @@ fn test_rsa_key_size_3072() {
 
 #[test]
 fn test_rsa_key_size_4096() {
-    let (temp_dir, output) = run_cert_generator(&["--key-alg", "rsa", "--rsa-bits", "4096"]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--key-alg", "rsa", "--rsa-bits", "4096"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -751,7 +771,9 @@ fn test_invalid_rsa_key_size_rejected() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("2048") || stderr.contains("3072") || stderr.contains("4096"),
+        stderr.contains("2048")
+            || stderr.contains("3072")
+            || stderr.contains("4096"),
         "Error message should mention valid key sizes.\nStderr:\n{stderr}"
     );
 }
@@ -760,8 +782,10 @@ fn test_invalid_rsa_key_size_rejected() {
 fn read_zip(zip_path: &std::path::Path) -> Vec<(String, u32, Vec<u8>)> {
     use std::io::Read;
 
-    let file = std::fs::File::open(zip_path).expect("Failed to open zip archive");
-    let mut archive = zip::ZipArchive::new(file).expect("Failed to parse zip archive");
+    let file =
+        std::fs::File::open(zip_path).expect("Failed to open zip archive");
+    let mut archive =
+        zip::ZipArchive::new(file).expect("Failed to parse zip archive");
 
     let mut entries = Vec::new();
     for i in 0..archive.len() {
@@ -850,7 +874,8 @@ fn test_openssl_version_guard() {
 fn test_verify_hostname_rejects_unlisted() {
     // Negative control: proves verify_hostname() actually discriminates, so
     // the positive hostname/IP assertions elsewhere mean something.
-    let (temp_dir, output) = run_cert_generator(&["--srv-common-name", "example.test"]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--srv-common-name", "example.test"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -869,7 +894,8 @@ fn test_verify_hostname_rejects_unlisted() {
 #[cfg(unix)]
 #[test]
 fn test_file_modes() {
-    let (temp_dir, output) = run_cert_generator(&["--csr-out", "server-csr.pem"]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--csr-out", "server-csr.pem"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -896,7 +922,8 @@ fn test_file_modes() {
 #[test]
 fn test_empty_filename_suppresses_output() {
     // An empty output path suppresses that artifact entirely.
-    let (temp_dir, output) = run_cert_generator(&["--cert-out", "", "--ca-key-out", ""]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--cert-out", "", "--ca-key-out", ""]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -926,7 +953,8 @@ fn test_zip_permissions() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let zip_path = temp_dir.path().join("bundle.zip");
 
-    let output = run_in_dir(temp_dir.path(), &["--out-zip", zip_path.to_str().unwrap()]);
+    let output =
+        run_in_dir(temp_dir.path(), &["--out-zip", zip_path.to_str().unwrap()]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -962,7 +990,8 @@ fn test_zip_contents_verify() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let zip_path = temp_dir.path().join("bundle.zip");
 
-    let output = run_in_dir(temp_dir.path(), &["--out-zip", zip_path.to_str().unwrap()]);
+    let output =
+        run_in_dir(temp_dir.path(), &["--out-zip", zip_path.to_str().unwrap()]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -972,8 +1001,9 @@ fn test_zip_contents_verify() {
     // Extract and prove the archived pair is a working chain, not just bytes
     let extract_dir = TempDir::new().expect("Failed to create temp directory");
     for (name, _, data) in read_zip(&zip_path) {
-        std::fs::write(extract_dir.path().join(&name), &data)
-            .unwrap_or_else(|e| panic!("Failed to write extracted {name}: {e}"));
+        std::fs::write(extract_dir.path().join(&name), &data).unwrap_or_else(
+            |e| panic!("Failed to write extracted {name}: {e}"),
+        );
     }
 
     assert!(
@@ -1007,7 +1037,8 @@ fn test_verify_ip_rejects_unlisted() {
 
 #[test]
 fn test_csr_is_well_formed() {
-    let (temp_dir, output) = run_cert_generator(&["--csr-out", "server-csr.pem"]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--csr-out", "server-csr.pem"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -1238,7 +1269,8 @@ fn test_not_before_backdated() {
 
 #[test]
 fn test_warns_over_825_days() {
-    let (_temp_dir, output) = run_cert_generator(&["--srv-expire", "900", "--ca-expire", "1200"]);
+    let (_temp_dir, output) =
+        run_cert_generator(&["--srv-expire", "900", "--ca-expire", "1200"]);
     assert!(
         output.status.success(),
         "An over-long validity should warn, not fail: {}",
@@ -1254,7 +1286,8 @@ fn test_warns_over_825_days() {
 
 #[test]
 fn test_warns_leaf_outlives_ca() {
-    let (_temp_dir, output) = run_cert_generator(&["--srv-expire", "700", "--ca-expire", "365"]);
+    let (_temp_dir, output) =
+        run_cert_generator(&["--srv-expire", "700", "--ca-expire", "365"]);
     assert!(
         output.status.success(),
         "A leaf outliving its CA should warn, not fail: {}",
@@ -1380,7 +1413,8 @@ fn test_san_flag_multiple() {
 
     let ca = temp_dir.path().join("ca-cert.pem");
     let cert = temp_dir.path().join("server-cert.pem");
-    let san = extension_value(&get_cert_text(&cert), "Subject Alternative Name");
+    let san =
+        extension_value(&get_cert_text(&cert), "Subject Alternative Name");
 
     assert!(
         san.contains("DNS:example.test"),
@@ -1410,7 +1444,8 @@ fn test_san_flag_multiple() {
 fn test_custom_common_name_appears_in_san() {
     // RFC 9525: clients match on the SAN, so a common name the user asked for
     // is useless unless it is also present there.
-    let (temp_dir, output) = run_cert_generator(&["--srv-common-name", "myhost.test"]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--srv-common-name", "myhost.test"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -1435,7 +1470,8 @@ fn test_custom_common_name_appears_in_san() {
 fn test_common_name_ip_becomes_ip_san() {
     // The historical default was an IP literal in the common name; that must
     // now produce an iPAddress SAN, not a dNSName.
-    let (temp_dir, output) = run_cert_generator(&["--srv-common-name", "192.168.1.10"]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--srv-common-name", "192.168.1.10"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -1468,8 +1504,12 @@ fn test_common_name_ip_becomes_ip_san() {
 fn test_csr_has_san() {
     // The CSR is emitted for users who want to re-sign elsewhere.  Without
     // an extension request it carries no identity at all.
-    let (temp_dir, output) =
-        run_cert_generator(&["--csr-out", "server-csr.pem", "--san", "csr.test"]);
+    let (temp_dir, output) = run_cert_generator(&[
+        "--csr-out",
+        "server-csr.pem",
+        "--san",
+        "csr.test",
+    ]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -1611,7 +1651,8 @@ fn test_key_alg_rsa_still_supported() {
         "--key-alg rsa should default to 2048 bits, got: {key_text}"
     );
     assert!(
-        get_cert_text(&temp_dir.path().join("server-cert.pem")).contains("sha256WithRSAEncryption"),
+        get_cert_text(&temp_dir.path().join("server-cert.pem"))
+            .contains("sha256WithRSAEncryption"),
         "RSA certificates should be signed with SHA-256"
     );
 }
@@ -1794,7 +1835,8 @@ fn test_force_overwrites() {
 
     let first = run_in_dir(temp_dir.path(), &[]);
     assert!(first.status.success(), "First run should succeed");
-    let before = std::fs::read(&cert).expect("Failed to read first certificate");
+    let before =
+        std::fs::read(&cert).expect("Failed to read first certificate");
 
     let second = run_in_dir(temp_dir.path(), &["--force"]);
     assert!(
@@ -1803,7 +1845,8 @@ fn test_force_overwrites() {
         String::from_utf8_lossy(&second.stderr)
     );
 
-    let after = std::fs::read(&cert).expect("Failed to read second certificate");
+    let after =
+        std::fs::read(&cert).expect("Failed to read second certificate");
     assert_ne!(
         before, after,
         "--force should have replaced the certificate"
@@ -1867,16 +1910,17 @@ fn test_bad_key_alg_error_is_readable() {
 fn test_readme_help_matches_binary() {
     // The README's help block silently went stale before: --rsa-bits was
     // added with three dedicated tests and never appeared in the docs.
-    let readme =
-        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
-            .expect("Failed to read README.md");
+    let readme = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"),
+    )
+    .expect("Failed to read README.md");
 
-    let begin = readme
-        .find("<!-- BEGIN HELP -->")
-        .expect("README.md should delimit its help block with <!-- BEGIN HELP -->");
-    let end = readme
-        .find("<!-- END HELP -->")
-        .expect("README.md should delimit its help block with <!-- END HELP -->");
+    let begin = readme.find("<!-- BEGIN HELP -->").expect(
+        "README.md should delimit its help block with <!-- BEGIN HELP -->",
+    );
+    let end = readme.find("<!-- END HELP -->").expect(
+        "README.md should delimit its help block with <!-- END HELP -->",
+    );
 
     let documented = readme[begin..end]
         .trim_start_matches("<!-- BEGIN HELP -->")
@@ -1927,8 +1971,8 @@ fn test_readme_help_matches_binary() {
 /// Inherently racy, but the window is small and the alternative -- a
 /// hardcoded port -- collides with anything else on the machine.
 fn free_port() -> u16 {
-    let listener =
-        std::net::TcpListener::bind("127.0.0.1:0").expect("Failed to bind an ephemeral port");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("Failed to bind an ephemeral port");
     listener
         .local_addr()
         .expect("Failed to read bound address")
@@ -1948,7 +1992,8 @@ fn s_server_available() -> bool {
         .output()
         .is_ok_and(|out| {
             let text = String::from_utf8_lossy(&out.stderr);
-            !text.contains("Invalid command") && !text.contains("unknown option")
+            !text.contains("Invalid command")
+                && !text.contains("unknown option")
         })
 }
 
@@ -2051,7 +2096,8 @@ fn test_tls_handshake_hostname() {
     let (temp_dir, output) = run_cert_generator(&[]);
     assert!(output.status.success());
 
-    let result = tls_handshake(temp_dir.path(), &["-verify_hostname", "localhost"]);
+    let result =
+        tls_handshake(temp_dir.path(), &["-verify_hostname", "localhost"]);
     assert!(
         result.contains("Verify return code: 0 (ok)"),
         "Default certificate should verify as localhost over a real handshake, got: {result}"
@@ -2098,7 +2144,8 @@ fn test_tls_handshake_ed25519() {
 
 #[test]
 fn test_duplicate_output_names_rejected() {
-    let (_temp_dir, output) = run_cert_generator(&["--cert-out", "ca-cert.pem"]);
+    let (_temp_dir, output) =
+        run_cert_generator(&["--cert-out", "ca-cert.pem"]);
     assert!(
         !output.status.success(),
         "Two outputs resolving to the same file must be rejected"
@@ -2110,7 +2157,8 @@ fn test_duplicate_output_names_rejected() {
         "Error should name the colliding file, got: {stderr}"
     );
     assert!(
-        stderr.contains("root CA certificate") && stderr.contains("server certificate"),
+        stderr.contains("root CA certificate")
+            && stderr.contains("server certificate"),
         "Error should name both roles that want the file, got: {stderr}"
     );
 }
@@ -2128,9 +2176,11 @@ fn test_duplicate_output_does_not_corrupt_with_force() {
     );
 
     let ca_path = temp_dir.path().join("ca-cert.pem");
-    let before = std::fs::read(&ca_path).expect("Failed to read seeded CA cert");
+    let before =
+        std::fs::read(&ca_path).expect("Failed to read seeded CA cert");
 
-    let output = run_in_dir(temp_dir.path(), &["--cert-out", "ca-cert.pem", "--force"]);
+    let output =
+        run_in_dir(temp_dir.path(), &["--cert-out", "ca-cert.pem", "--force"]);
     assert!(
         !output.status.success(),
         "A colliding --force run must be rejected, not silently applied"
@@ -2177,7 +2227,8 @@ fn test_duplicate_output_names_rejected_zip() {
 fn test_suppressed_names_do_not_collide() {
     // Two outputs suppressed with "" must not be mistaken for duplicates of
     // each other -- push_output drops them before they reach the output set.
-    let (temp_dir, output) = run_cert_generator(&["--ca-key-out", "", "--key-out", ""]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--ca-key-out", "", "--key-out", ""]);
     assert!(
         output.status.success(),
         "Suppressed outputs should not register as a collision: {}",
@@ -2221,10 +2272,12 @@ fn test_long_derived_cn_omitted() {
         "Subject should be empty, got: {subject}"
     );
     assert!(
-        extension_profile(&cert).contains(&(String::from("subjectAltName"), true)),
+        extension_profile(&cert)
+            .contains(&(String::from("subjectAltName"), true)),
         "An empty subject requires a critical subjectAltName"
     );
-    webpki_verify(temp_dir.path(), &host).expect("webpki should accept the empty-subject leaf");
+    webpki_verify(temp_dir.path(), &host)
+        .expect("webpki should accept the empty-subject leaf");
 
     assert!(
         verify_hostname(&temp_dir.path().join("ca-cert.pem"), &cert, &host),
@@ -2241,7 +2294,8 @@ fn test_long_derived_cn_omitted() {
 #[test]
 fn test_long_explicit_common_name_rejected() {
     // Explicitly asking for an impossible common name is a user error.
-    let (_temp_dir, output) = run_cert_generator(&["--srv-common-name", &long_host(65)]);
+    let (_temp_dir, output) =
+        run_cert_generator(&["--srv-common-name", &long_host(65)]);
     assert!(
         !output.status.success(),
         "An over-long CN should be rejected"
@@ -2260,7 +2314,8 @@ fn test_long_explicit_common_name_rejected() {
 
 #[test]
 fn test_long_ca_common_name_rejected() {
-    let (_temp_dir, output) = run_cert_generator(&["--ca-common-name", &long_name(65)]);
+    let (_temp_dir, output) =
+        run_cert_generator(&["--ca-common-name", &long_name(65)]);
     assert!(!output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("--ca-common-name"),
@@ -2319,18 +2374,21 @@ fn test_empty_san_rejected() {
 #[test]
 fn test_cn_length_boundary() {
     // Exactly at the bound is legal; one over is not.
-    let (temp_dir, output) = run_cert_generator(&["--srv-common-name", &long_host(64)]);
+    let (temp_dir, output) =
+        run_cert_generator(&["--srv-common-name", &long_host(64)]);
     assert!(
         output.status.success(),
         "A 64-character common name is legal: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        cert_subject(&temp_dir.path().join("server-cert.pem")).contains(&long_host(64)),
+        cert_subject(&temp_dir.path().join("server-cert.pem"))
+            .contains(&long_host(64)),
         "A 64-character common name should appear in the subject"
     );
 
-    let (_t2, over) = run_cert_generator(&["--srv-common-name", &long_host(65)]);
+    let (_t2, over) =
+        run_cert_generator(&["--srv-common-name", &long_host(65)]);
     assert!(!over.status.success(), "65 characters must be rejected");
 }
 
@@ -2357,7 +2415,8 @@ fn test_zip_archive_mode_is_restrictive() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let zip_path = temp_dir.path().join("bundle.zip");
 
-    let output = run_in_dir(temp_dir.path(), &["--out-zip", zip_path.to_str().unwrap()]);
+    let output =
+        run_in_dir(temp_dir.path(), &["--out-zip", zip_path.to_str().unwrap()]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
@@ -2460,7 +2519,8 @@ fn test_equal_expiry_yields_identical_notafter() {
 #[test]
 fn test_unequal_expiry_still_warns() {
     // The real case must keep warning.
-    let (_temp_dir, output) = run_cert_generator(&["--srv-expire", "700", "--ca-expire", "365"]);
+    let (_temp_dir, output) =
+        run_cert_generator(&["--srv-expire", "700", "--ca-expire", "365"]);
     assert!(output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("outlives"),
@@ -2574,13 +2634,17 @@ use std::sync::Arc;
 
 /// Read a PEM certificate as DER
 fn cert_der(path: &std::path::Path) -> CertificateDer<'static> {
-    CertificateDer::from_pem_file(path)
-        .unwrap_or_else(|e| panic!("{} is not a PEM certificate: {e:?}", path.display()))
+    CertificateDer::from_pem_file(path).unwrap_or_else(|e| {
+        panic!("{} is not a PEM certificate: {e:?}", path.display())
+    })
 }
 
 /// Validate `dir`'s server certificate against its root with webpki, as a
 /// TLS server certificate for `name` (a DNS name or an IP address).
-fn webpki_verify(dir: &std::path::Path, name: &str) -> Result<(), webpki::Error> {
+fn webpki_verify(
+    dir: &std::path::Path,
+    name: &str,
+) -> Result<(), webpki::Error> {
     let root = cert_der(&dir.join("ca-cert.pem"));
     let leaf = cert_der(&dir.join("server-cert.pem"));
 
@@ -2596,7 +2660,8 @@ fn webpki_verify(dir: &std::path::Path, name: &str) -> Result<(), webpki::Error>
         None,
     )?;
 
-    let server_name = ServerName::try_from(name).expect("test name should be valid");
+    let server_name =
+        ServerName::try_from(name).expect("test name should be valid");
     ee.verify_is_valid_for_subject_name(&server_name)
 }
 
@@ -2635,10 +2700,11 @@ fn rustls_handshake_with(
     };
     let chain = || vec![cert_der(&dir.join("server-cert.pem"))];
 
-    let client_builder = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_protocol_versions(versions)
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots.clone());
+    let client_builder =
+        rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(versions)
+            .map_err(|e| e.to_string())?
+            .with_root_certificates(roots.clone());
     let client_config = if mutual {
         client_builder
             .with_client_auth_cert(chain(), key()?)
@@ -2647,11 +2713,15 @@ fn rustls_handshake_with(
         client_builder.with_no_client_auth()
     };
 
-    let server_builder = rustls::ServerConfig::builder_with_provider(provider.clone())
-        .with_protocol_versions(versions)
-        .map_err(|e| e.to_string())?;
+    let server_builder =
+        rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(versions)
+            .map_err(|e| e.to_string())?;
     let server_builder = if mutual {
-        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider)
+        let verifier =
+            rustls::server::WebPkiClientVerifier::builder_with_provider(
+                roots, provider,
+            )
             .build()
             .map_err(|e| e.to_string())?;
         server_builder.with_client_cert_verifier(verifier)
@@ -2662,11 +2732,13 @@ fn rustls_handshake_with(
         .with_single_cert(chain(), key()?)
         .map_err(|e| format!("server rejected its own cert/key: {e}"))?;
 
-    let server_name = ServerName::try_from(name.to_string()).map_err(|e| e.to_string())?;
-    let mut client = rustls::ClientConnection::new(Arc::new(client_config), server_name)
+    let server_name =
+        ServerName::try_from(name.to_string()).map_err(|e| e.to_string())?;
+    let mut client =
+        rustls::ClientConnection::new(Arc::new(client_config), server_name)
+            .map_err(|e| e.to_string())?;
+    let mut server = rustls::ServerConnection::new(Arc::new(server_config))
         .map_err(|e| e.to_string())?;
-    let mut server =
-        rustls::ServerConnection::new(Arc::new(server_config)).map_err(|e| e.to_string())?;
 
     // Shuttle records until both sides finish.  read_tls may consume only
     // part of a large flight, so drain each buffer completely.
@@ -2726,7 +2798,8 @@ fn extension_short_name(oid: &str) -> &str {
 /// different encoders emit them differently.
 fn extension_profile(path: &std::path::Path) -> Vec<(String, bool)> {
     let der = cert_der(path);
-    let (_, cert) = x509_parser::parse_x509_certificate(&der).expect("certificate should parse");
+    let (_, cert) = x509_parser::parse_x509_certificate(&der)
+        .expect("certificate should parse");
     let mut profile: Vec<(String, bool)> = cert
         .extensions()
         .iter()
@@ -2758,8 +2831,9 @@ const ALL_KEY_ALGS: [&str; 4] = ["ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"];
 fn test_webpki_accepts_default_names() {
     let dir = generate_ok(&[]);
     for name in ["localhost", "127.0.0.1", "::1"] {
-        webpki_verify(dir.path(), name)
-            .unwrap_or_else(|e| panic!("webpki rejected the default cert for {name}: {e:?}"));
+        webpki_verify(dir.path(), name).unwrap_or_else(|e| {
+            panic!("webpki rejected the default cert for {name}: {e:?}")
+        });
     }
 }
 
@@ -2789,8 +2863,11 @@ fn test_rustls_handshake_every_key_alg_tls13() {
     for alg in ALL_KEY_ALGS {
         let dir = generate_ok(&["--key-alg", alg]);
         for name in ["localhost", "127.0.0.1", "::1"] {
-            let version = rustls_handshake(dir.path(), name, &[&rustls::version::TLS13])
-                .unwrap_or_else(|e| panic!("{alg} TLS 1.3 handshake to {name} failed: {e}"));
+            let version =
+                rustls_handshake(dir.path(), name, &[&rustls::version::TLS13])
+                    .unwrap_or_else(|e| {
+                        panic!("{alg} TLS 1.3 handshake to {name} failed: {e}")
+                    });
             assert_eq!(version, rustls::ProtocolVersion::TLSv1_3);
         }
     }
@@ -2800,8 +2877,12 @@ fn test_rustls_handshake_every_key_alg_tls13() {
 fn test_rustls_handshake_every_key_alg_tls12() {
     for alg in ALL_KEY_ALGS {
         let dir = generate_ok(&["--key-alg", alg]);
-        let version = rustls_handshake(dir.path(), "localhost", &[&rustls::version::TLS12])
-            .unwrap_or_else(|e| panic!("{alg} TLS 1.2 handshake failed: {e}"));
+        let version = rustls_handshake(
+            dir.path(),
+            "localhost",
+            &[&rustls::version::TLS12],
+        )
+        .unwrap_or_else(|e| panic!("{alg} TLS 1.2 handshake failed: {e}"));
         assert_eq!(version, rustls::ProtocolVersion::TLSv1_2);
     }
 }
@@ -2809,7 +2890,8 @@ fn test_rustls_handshake_every_key_alg_tls12() {
 #[test]
 fn test_rustls_handshake_rejects_wrong_name() {
     let dir = generate_ok(&[]);
-    let result = rustls_handshake(dir.path(), "example.com", &[&rustls::version::TLS13]);
+    let result =
+        rustls_handshake(dir.path(), "example.com", &[&rustls::version::TLS13]);
     assert!(
         result.is_err(),
         "a client asking for example.com must reject a localhost cert"
@@ -2833,7 +2915,10 @@ fn test_rustls_handshake_rejects_foreign_root() {
     )
     .unwrap();
 
-    assert!(rustls_handshake(dir.path(), "localhost", &[&rustls::version::TLS13]).is_err());
+    assert!(
+        rustls_handshake(dir.path(), "localhost", &[&rustls::version::TLS13])
+            .is_err()
+    );
 }
 
 #[test]
@@ -2878,7 +2963,8 @@ fn test_leaf_extension_profile() {
 /// seconds from notBefore to notAfter.
 fn validity_seconds(path: &std::path::Path) -> i64 {
     let der = cert_der(path);
-    let (_, cert) = x509_parser::parse_x509_certificate(&der).expect("certificate should parse");
+    let (_, cert) = x509_parser::parse_x509_certificate(&der)
+        .expect("certificate should parse");
     let validity = cert.validity();
     validity.not_after.timestamp() - validity.not_before.timestamp() + 1
 }
@@ -2972,12 +3058,14 @@ fn attribute_short_name(oid: &str) -> &str {
 /// A certificate's subject as `(attribute, value)` pairs, in encoded order
 fn subject_attributes(path: &std::path::Path) -> Vec<(String, String)> {
     let der = cert_der(path);
-    let (_, cert) = x509_parser::parse_x509_certificate(&der).expect("certificate should parse");
+    let (_, cert) = x509_parser::parse_x509_certificate(&der)
+        .expect("certificate should parse");
     cert.subject()
         .iter_attributes()
         .map(|attr| {
             (
-                attribute_short_name(&attr.attr_type().to_id_string()).to_string(),
+                attribute_short_name(&attr.attr_type().to_id_string())
+                    .to_string(),
                 attr.as_str()
                     .expect("attribute should be a string")
                     .to_string(),
@@ -3109,7 +3197,8 @@ fn test_malformed_dns_sans_rejected() {
     ];
     for (value, reason) in cases {
         // --san=VALUE, so clap cannot mistake "-lead.test" for a flag
-        let (_temp_dir, output) = run_cert_generator(&[&format!("--san={value}")]);
+        let (_temp_dir, output) =
+            run_cert_generator(&[&format!("--san={value}")]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success(),
@@ -3135,7 +3224,8 @@ fn test_well_formed_dns_sans_accepted() {
         let dir = generate_ok(&["--san", value]);
         let text = get_cert_text(&dir.path().join("server-cert.pem"));
         assert!(
-            extension_value(&text, "Subject Alternative Name").contains(&format!("DNS:{value}")),
+            extension_value(&text, "Subject Alternative Name")
+                .contains(&format!("DNS:{value}")),
             "{value} should appear verbatim in the SAN"
         );
     }
@@ -3144,7 +3234,8 @@ fn test_well_formed_dns_sans_accepted() {
 #[test]
 fn test_wildcard_san_matches_one_label() {
     let dir = generate_ok(&["--san", "*.app.localhost"]);
-    webpki_verify(dir.path(), "api.app.localhost").expect("wildcard should match one label");
+    webpki_verify(dir.path(), "api.app.localhost")
+        .expect("wildcard should match one label");
     assert!(
         webpki_verify(dir.path(), "a.b.app.localhost").is_err(),
         "a wildcard covers exactly one label"
@@ -3227,7 +3318,10 @@ fn test_key_identifiers_use_rfc7093_method_1() {
                 _ => None,
             })
             .expect("root should carry a subjectKeyIdentifier");
-        assert_eq!(ski, expected, "{alg}: root SKI should be RFC 7093 method 1");
+        assert_eq!(
+            ski, expected,
+            "{alg}: root SKI should be RFC 7093 method 1"
+        );
 
         for (which, cert) in [("root", &root), ("leaf", &leaf)] {
             let aki = cert
@@ -3276,7 +3370,9 @@ fn test_country_must_be_iso_alpha2() {
 // ---------------------------------------------------------------------------
 
 /// Render one name-constraint subtree as `DNS:name` or `IP:addr/mask`
-fn subtree_text(subtree: &x509_parser::extensions::GeneralSubtree<'_>) -> String {
+fn subtree_text(
+    subtree: &x509_parser::extensions::GeneralSubtree<'_>,
+) -> String {
     use x509_parser::extensions::GeneralName;
     const IPV4_SUBTREE_LEN: usize = 8;
     const IPV6_SUBTREE_LEN: usize = 32;
@@ -3284,14 +3380,18 @@ fn subtree_text(subtree: &x509_parser::extensions::GeneralSubtree<'_>) -> String
         GeneralName::DNSName(name) => format!("DNS:{name}"),
         GeneralName::IPAddress(bytes) if bytes.len() == IPV4_SUBTREE_LEN => {
             let (addr, mask) = bytes.split_at(IPV4_SUBTREE_LEN / 2);
-            let addr = std::net::Ipv4Addr::from(<[u8; 4]>::try_from(addr).unwrap());
-            let mask = std::net::Ipv4Addr::from(<[u8; 4]>::try_from(mask).unwrap());
+            let addr =
+                std::net::Ipv4Addr::from(<[u8; 4]>::try_from(addr).unwrap());
+            let mask =
+                std::net::Ipv4Addr::from(<[u8; 4]>::try_from(mask).unwrap());
             format!("IP:{addr}/{mask}")
         }
         GeneralName::IPAddress(bytes) if bytes.len() == IPV6_SUBTREE_LEN => {
             let (addr, mask) = bytes.split_at(IPV6_SUBTREE_LEN / 2);
-            let addr = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(addr).unwrap());
-            let mask = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(mask).unwrap());
+            let addr =
+                std::net::Ipv6Addr::from(<[u8; 16]>::try_from(addr).unwrap());
+            let mask =
+                std::net::Ipv6Addr::from(<[u8; 16]>::try_from(mask).unwrap());
             format!("IP:{addr}/{mask}")
         }
         other => panic!("unexpected name constraint subtree {other:?}"),
@@ -3299,17 +3399,23 @@ fn subtree_text(subtree: &x509_parser::extensions::GeneralSubtree<'_>) -> String
 }
 
 /// The root's name constraints as (permitted, excluded), or None if absent
-fn root_name_constraints(dir: &std::path::Path) -> Option<(Vec<String>, Vec<String>)> {
+fn root_name_constraints(
+    dir: &std::path::Path,
+) -> Option<(Vec<String>, Vec<String>)> {
     let der = cert_der(&dir.join("ca-cert.pem"));
     let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
     cert.extensions()
         .iter()
         .find_map(|ext| match ext.parsed_extension() {
-            x509_parser::extensions::ParsedExtension::NameConstraints(nc) => Some(nc),
+            x509_parser::extensions::ParsedExtension::NameConstraints(nc) => {
+                Some(nc)
+            }
             _ => None,
         })
         .map(|nc| {
-            let render = |subtrees: &Option<Vec<x509_parser::extensions::GeneralSubtree<'_>>>| {
+            let render = |subtrees: &Option<
+                Vec<x509_parser::extensions::GeneralSubtree<'_>>,
+            >| {
                 subtrees
                     .iter()
                     .flatten()
@@ -3366,7 +3472,8 @@ fn test_root_name_constraints_dns_only_excludes_all_ips() {
             strings(&[ALL_V4, ALL_V6])
         ))
     );
-    webpki_verify(dir.path(), "x.app.test").expect("wildcard name should verify");
+    webpki_verify(dir.path(), "x.app.test")
+        .expect("wildcard name should verify");
     webpki_verify(dir.path(), "b.test").expect("b.test should verify");
 }
 
@@ -3384,23 +3491,28 @@ fn test_root_name_constraints_ip_only_excludes_all_dns() {
     );
     webpki_verify(dir.path(), "10.0.0.1").expect("10.0.0.1 should verify");
     rustls_handshake(dir.path(), "10.0.0.1", &[&rustls::version::TLS13])
-        .expect("handshake to 10.0.0.1 should succeed under the constrained root");
+        .expect(
+            "handshake to 10.0.0.1 should succeed under the constrained root",
+        );
 }
 
 /// Sign a server certificate for `san` with `dir`'s CA key, as an attacker
 /// holding a stolen copy of the key would
 fn sign_rogue_leaf(dir: &std::path::Path, san: &str) -> rcgen::Certificate {
-    let ca_key =
-        rcgen::KeyPair::from_pem(&std::fs::read_to_string(dir.join("ca-key.pem")).unwrap())
-            .expect("CA key should load");
+    let ca_key = rcgen::KeyPair::from_pem(
+        &std::fs::read_to_string(dir.join("ca-key.pem")).unwrap(),
+    )
+    .expect("CA key should load");
     let issuer = rcgen::Issuer::from_ca_cert_pem(
         &std::fs::read_to_string(dir.join("ca-cert.pem")).unwrap(),
         ca_key,
     )
     .expect("CA certificate should load");
     let leaf_key = rcgen::KeyPair::generate().unwrap();
-    let mut params = rcgen::CertificateParams::new(vec![san.to_string()]).unwrap();
-    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let mut params =
+        rcgen::CertificateParams::new(vec![san.to_string()]).unwrap();
+    params.extended_key_usages =
+        vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     params.signed_by(&leaf_key, &issuer).unwrap()
 }
 
@@ -3478,7 +3590,10 @@ fn test_ip_only_constrained_root_omits_common_name() {
 
     let cert = temp_dir.path().join("server-cert.pem");
     assert_eq!(subject_attributes(&cert), attrs(&[]));
-    assert!(extension_profile(&cert).contains(&(String::from("subjectAltName"), true)));
+    assert!(
+        extension_profile(&cert)
+            .contains(&(String::from("subjectAltName"), true))
+    );
     assert!(verify_ip(
         &temp_dir.path().join("ca-cert.pem"),
         &cert,
@@ -3534,7 +3649,13 @@ fn test_default_leaf_is_server_auth_only() {
         "a serverAuth-only certificate must not authenticate a client"
     );
     assert!(
-        rustls_handshake_with(dir.path(), "localhost", &[&rustls::version::TLS13], true).is_err(),
+        rustls_handshake_with(
+            dir.path(),
+            "localhost",
+            &[&rustls::version::TLS13],
+            true
+        )
+        .is_err(),
         "mutual TLS must fail without clientAuth"
     );
 }
@@ -3549,12 +3670,19 @@ fn test_client_auth_flag() {
                 && eku.contains("TLS Web Client Authentication"),
             "{alg}: EKU should carry serverAuth and clientAuth, got {eku:?}"
         );
-        webpki_verify_client(dir.path())
-            .unwrap_or_else(|e| panic!("{alg}: webpki should accept it for a client: {e:?}"));
-        webpki_verify(dir.path(), "localhost")
-            .unwrap_or_else(|e| panic!("{alg}: still a valid server certificate: {e:?}"));
-        rustls_handshake_with(dir.path(), "localhost", &[&rustls::version::TLS13], true)
-            .unwrap_or_else(|e| panic!("{alg}: mutual TLS handshake failed: {e}"));
+        webpki_verify_client(dir.path()).unwrap_or_else(|e| {
+            panic!("{alg}: webpki should accept it for a client: {e:?}")
+        });
+        webpki_verify(dir.path(), "localhost").unwrap_or_else(|e| {
+            panic!("{alg}: still a valid server certificate: {e:?}")
+        });
+        rustls_handshake_with(
+            dir.path(),
+            "localhost",
+            &[&rustls::version::TLS13],
+            true,
+        )
+        .unwrap_or_else(|e| panic!("{alg}: mutual TLS handshake failed: {e}"));
     }
 }
 
@@ -3574,7 +3702,9 @@ fn openssl_has_ml_dsa() -> bool {
     Command::new(openssl_bin())
         .args(["list", "-signature-algorithms"])
         .output()
-        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("ML-DSA"))
+        .is_ok_and(|out| {
+            String::from_utf8_lossy(&out.stdout).contains("ML-DSA")
+        })
 }
 
 #[test]
@@ -3592,11 +3722,19 @@ fn test_ml_dsa_certificates() {
         // absent in both
         for cert in ["ca-cert.pem", "server-cert.pem"] {
             let der = cert_der(&dir.join(cert));
-            let (_, parsed) = x509_parser::parse_x509_certificate(&der).unwrap();
-            assert_eq!(parsed.signature_algorithm.algorithm.to_id_string(), oid);
+            let (_, parsed) =
+                x509_parser::parse_x509_certificate(&der).unwrap();
+            assert_eq!(
+                parsed.signature_algorithm.algorithm.to_id_string(),
+                oid
+            );
             assert!(parsed.signature_algorithm.parameters.is_none());
             let spki = &parsed.public_key().algorithm;
-            assert_eq!(spki.algorithm.to_id_string(), oid, "{alg} {cert} key OID");
+            assert_eq!(
+                spki.algorithm.to_id_string(),
+                oid,
+                "{alg} {cert} key OID"
+            );
             assert!(spki.parameters.is_none(), "{alg} {cert} key parameters");
         }
 
@@ -3605,8 +3743,9 @@ fn test_ml_dsa_certificates() {
         assert_eq!(extension_value(&text, "Key Usage"), "Digital Signature");
 
         for name in ["localhost", "127.0.0.1", "::1"] {
-            webpki_verify(dir, name)
-                .unwrap_or_else(|e| panic!("webpki rejected {alg} for {name}: {e:?}"));
+            webpki_verify(dir, name).unwrap_or_else(|e| {
+                panic!("webpki rejected {alg} for {name}: {e:?}")
+            });
         }
         // ML-DSA is defined for TLS 1.3 only (draft-ietf-tls-mldsa)
         rustls_handshake(dir, "localhost", &[&rustls::version::TLS13])
@@ -3645,7 +3784,9 @@ fn test_ml_dsa_openssl_cli_when_supported() {
             "openssl rejected the {alg} chain: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(get_key_text(&dir.path().join("server-key.pem")).contains("ML-DSA"));
+        assert!(
+            get_key_text(&dir.path().join("server-key.pem")).contains("ML-DSA")
+        );
     }
 }
 
@@ -3658,8 +3799,14 @@ fn test_server_subject_must_differ_from_root() {
     // Shared flags can give both certificates the same subject.  A
     // certificate whose subject equals its issuer's reads as self-issued
     // (RFC 5280 3.2, 6.1), and OpenSSL rejects the leaf as "self-signed".
-    let (_dir, output) =
-        run_cert_generator(&["--common-name", "foo.test", "--org", "X", "--country", "US"]);
+    let (_dir, output) = run_cert_generator(&[
+        "--common-name",
+        "foo.test",
+        "--org",
+        "X",
+        "--country",
+        "US",
+    ]);
     assert!(
         !output.status.success(),
         "identical subjects must be refused"
