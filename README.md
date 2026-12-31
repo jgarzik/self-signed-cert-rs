@@ -104,15 +104,16 @@ self-signed-cert --san api.test --san 10.0.0.7 --san fd00::1
 Pick a different key algorithm (`ecdsa-p384` is the default):
 
 ```sh
-self-signed-cert --key-alg ecdsa-p521
-self-signed-cert --key-alg ml-dsa-65
+self-signed-cert --key-alg ecdsa-p521   # non-Chrome clients
+self-signed-cert --key-alg ml-dsa-65    # post-quantum, TLS 1.3 private roots
 self-signed-cert --key-alg ml-dsa-87
 self-signed-cert --key-alg rsa --rsa-bits 4096
 ```
 
-`ecdsa-p256` and `ed25519` remain available for legacy or interoperability
-testing, but both emit a non-fatal warning under the Dec 2026 USG/NSA
-guidance (and no browser accepts Ed25519 in a certificate).  See
+`ecdsa-p521` is not accepted by Chrome/Chromium (BoringSSL).  `ecdsa-p256`
+and `ed25519` remain available for legacy or interoperability testing, but
+both emit a non-fatal warning under the Dec 2026 USG/NSA guidance (and no
+browser accepts Ed25519 in a certificate).  See
 [Post-quantum guidance and key algorithms](#post-quantum-guidance-and-key-algorithms)
 below.
 
@@ -185,7 +186,7 @@ care.
 
 | Setting | Default | Rationale |
 |---|---|---|
-| Key algorithm | ECDSA P-384 | Aligns with the Dec 2026 [NSA/USG Follow-Up Joint Statement on Post-Quantum Cryptography](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4687735/usg-follow-up-joint-statement-on-post-quantum-cryptography/), which keeps P-384 and P-521 as interim classical curves while flagging P-256 and Ed25519 for accelerated replacement. Widely supported, and smaller and faster than RSA at equivalent strength. |
+| Key algorithm | ECDSA P-384 | Aligns with the Dec 2026 [NSA/USG Follow-Up Joint Statement on Post-Quantum Cryptography](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4687735/usg-follow-up-joint-statement-on-post-quantum-cryptography/), which keeps P-384 and P-521 as interim classical curves while flagging P-256 and Ed25519 for accelerated replacement. P-384 is widely supported across browsers and TLS stacks, and smaller and faster than RSA at equivalent strength. |
 | Server names | `localhost`, `127.0.0.1`, `::1` | Covers every way a test client reaches a local server. Addresses are emitted as `iPAddress`, which is the only form a strict client will match. |
 | Identity location | Subject alternative name | [RFC 9525](https://www.rfc-editor.org/info/rfc9525/) (2023) removed the common name from hostname matching. The common name is retained for readability and copied into the SAN; it is omitted when it would not fit (64 characters), or when the server has no DNS name and the root is name-constrained, since OpenSSL would check an address there against the DNS constraints. |
 | Server subject | `CN=` the first name only | The CA/Browser Forum leaf profile (BR 7.1.2.7.2) for domain-validated certificates.  `--srv-*` options add organization and locality fields if you want them. |
