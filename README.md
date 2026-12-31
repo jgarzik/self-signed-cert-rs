@@ -43,7 +43,7 @@ $ cargo install --locked --git https://github.com/jgarzik/self-signed-cert-rs
 
 ## Requirements
 
-Building needs only a Rust toolchain (1.88 or newer) and a C compiler.
+Building needs only a Rust toolchain (1.92 or newer) and a C compiler.
 Certificates are built with [rcgen](https://crates.io/crates/rcgen) on
 [aws-lc-rs](https://crates.io/crates/aws-lc-rs), which compiles its crypto
 core from source and links it statically: no system OpenSSL, CMake or NASM
