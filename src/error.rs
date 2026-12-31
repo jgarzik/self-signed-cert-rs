@@ -1,7 +1,7 @@
 //
 // src/error.rs -- Error type and crypto error context
 //
-// Copyright (c) 2024 Jeff Garzik
+// Copyright (c) 2024-2026 Jeff Garzik
 //
 // This file is part of the self-signed-cert software project covered under
 // the MIT License.  For the full license text, please see the LICENSE
@@ -35,7 +35,9 @@ impl fmt::Display for AppError {
         match self {
             AppError::Config(msg) => write!(f, "{msg}"),
             AppError::Crypto(step, err) => write!(f, "could not {step}: {err}"),
-            AppError::Io(path, err) => write!(f, "could not write {}: {err}", path.display()),
+            AppError::Io(path, err) => {
+                write!(f, "could not write {}: {err}", path.display())
+            }
             AppError::Exists(path) => write!(
                 f,
                 "{} already exists; pass --force to overwrite it, \
@@ -49,7 +51,16 @@ impl fmt::Display for AppError {
     }
 }
 
-impl std::error::Error for AppError {}
+impl std::error::Error for AppError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            AppError::Crypto(_, err) => Some(err),
+            AppError::Io(_, err) => Some(err),
+            AppError::Zip(_, err) => Some(err),
+            AppError::Config(_) | AppError::Exists(_) => None,
+        }
+    }
+}
 
 /// Attach a step name to a key generation or certificate encoding failure
 pub(crate) trait CryptoContext<T> {

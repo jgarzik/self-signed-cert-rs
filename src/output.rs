@@ -1,7 +1,7 @@
 //
 // src/output.rs -- Writing generated files, loose or zipped, and the summary
 //
-// Copyright (c) 2024 Jeff Garzik
+// Copyright (c) 2024-2026 Jeff Garzik
 //
 // This file is part of the self-signed-cert software project covered under
 // the MIT License.  For the full license text, please see the LICENSE
@@ -26,6 +26,22 @@ pub(crate) const MODE_KEY: u32 = 0o400;
 /// Deflate level for archive entries: the smallest output, and PEM is tiny
 const ZIP_COMPRESSION_LEVEL: i64 = 9;
 
+/// Whether a generated artifact holds private key material or public data
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArtifactKind {
+    PrivateKey,
+    Public,
+}
+
+impl ArtifactKind {
+    pub(crate) fn mode(self) -> u32 {
+        match self {
+            ArtifactKind::PrivateKey => MODE_KEY,
+            ArtifactKind::Public => MODE_NORMAL,
+        }
+    }
+}
+
 pub(crate) struct FileOutput {
     /// Full path the file is written to on disk
     pub(crate) path: PathBuf,
@@ -34,31 +50,30 @@ pub(crate) struct FileOutput {
     /// Human-readable description, for the summary
     pub(crate) label: &'static str,
     pub(crate) data: Vec<u8>,
-    pub(crate) is_key: bool,
+    pub(crate) kind: ArtifactKind,
 }
 
 impl FileOutput {
     pub(crate) fn mode(&self) -> u32 {
-        if self.is_key { MODE_KEY } else { MODE_NORMAL }
+        self.kind.mode()
     }
 }
 
 pub(crate) fn write_outputs_zip(
-    filename: &str,
+    path: &Path,
     outputs: &[FileOutput],
     force: bool,
 ) -> Result<(), AppError> {
-    let path = PathBuf::from(filename);
-
     // Restricting each entry is cosmetic if the archive itself is readable:
     // extracting it hands over the private keys.  Guard the container to match
     // the strictest thing inside it.
-    let archive_mode = if outputs.iter().any(|o| o.is_key) {
-        MODE_KEY
-    } else {
-        MODE_NORMAL
-    };
-    let file = create_file(&path, archive_mode, force)?;
+    let archive_mode =
+        if outputs.iter().any(|o| o.kind == ArtifactKind::PrivateKey) {
+            MODE_KEY
+        } else {
+            MODE_NORMAL
+        };
+    let file = create_file(path, archive_mode, force)?;
     let mut zip = zip::ZipWriter::new(file);
 
     // Entries are marked as made on Unix on every host: extractors honour
@@ -75,14 +90,18 @@ pub(crate) fn write_outputs_zip(
         // Archive entries are bare file names: --out-dir does not leak in as a
         // path prefix, and validate_args has already rejected any --*-out
         // value carrying a separator or `..`.
-        let entry_options = if output.is_key { options_key } else { options };
+        let entry_options = match output.kind {
+            ArtifactKind::PrivateKey => options_key,
+            ArtifactKind::Public => options,
+        };
         zip.start_file(&output.name, entry_options)
-            .map_err(|e| AppError::Zip(path.clone(), e))?;
+            .map_err(|e| AppError::Zip(path.to_path_buf(), e))?;
         zip.write_all(&output.data)
-            .map_err(|e| AppError::Io(path.clone(), e))?;
+            .map_err(|e| AppError::Io(path.to_path_buf(), e))?;
     }
 
-    zip.finish().map_err(|e| AppError::Zip(path.clone(), e))?;
+    zip.finish()
+        .map_err(|e| AppError::Zip(path.to_path_buf(), e))?;
 
     Ok(())
 }
@@ -92,7 +111,11 @@ pub(crate) fn write_outputs_zip(
 /// Without `--force` the create is exclusive, so existing output is never
 /// clobbered.  With it, the old file is removed first: it may be mode 0400,
 /// which would make opening it for writing fail outright.
-pub(crate) fn create_file(path: &Path, mode: u32, force: bool) -> Result<std::fs::File, AppError> {
+pub(crate) fn create_file(
+    path: &Path,
+    mode: u32,
+    force: bool,
+) -> Result<std::fs::File, AppError> {
     if force {
         match std::fs::remove_file(path) {
             Ok(()) => {}
@@ -139,7 +162,9 @@ pub(crate) fn check_output_plan(output: &OutputSpec) -> Result<(), AppError> {
     .collect();
 
     for (index, (name, label)) in planned.iter().enumerate() {
-        if let Some((_, earlier_label)) = planned[..index].iter().find(|(n, _)| n == name) {
+        if let Some((_, earlier_label)) =
+            planned[..index].iter().find(|(n, _)| n == name)
+        {
             return Err(AppError::Config(format!(
                 "{name} would be written twice: once as the {earlier_label}, once as the {label}; \
                  give them distinct names"
@@ -149,9 +174,8 @@ pub(crate) fn check_output_plan(output: &OutputSpec) -> Result<(), AppError> {
 
     if !output.force {
         if let Some(out_zip) = &output.zip {
-            let path = PathBuf::from(out_zip);
-            if std::fs::symlink_metadata(&path).is_ok() {
-                return Err(AppError::Exists(path));
+            if std::fs::symlink_metadata(out_zip).is_ok() {
+                return Err(AppError::Exists(out_zip.clone()));
             }
         } else {
             for (name, _) in planned {
@@ -166,7 +190,10 @@ pub(crate) fn check_output_plan(output: &OutputSpec) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(crate) fn write_outputs(outputs: &[FileOutput], force: bool) -> Result<(), AppError> {
+pub(crate) fn write_outputs(
+    outputs: &[FileOutput],
+    force: bool,
+) -> Result<(), AppError> {
     for output in outputs {
         let mut file = create_file(&output.path, output.mode(), force)?;
         file.write_all(&output.data)
@@ -183,7 +210,7 @@ pub(crate) fn push_output(
     filename: Option<&str>,
     label: &'static str,
     contents: &[u8],
-    is_key: bool,
+    kind: ArtifactKind,
 ) {
     let Some(filename) = filename else {
         return;
@@ -194,7 +221,7 @@ pub(crate) fn push_output(
         name: String::from(filename),
         label,
         data: contents.to_vec(),
-        is_key,
+        kind,
     });
 }
 
@@ -204,15 +231,19 @@ pub(crate) fn push_output(
 /// it leaves the user to work out what the defaults were.
 pub(crate) fn print_summary(
     outputs: &[FileOutput],
-    key_cfg: &KeyConfig,
+    key_cfg: KeyConfig,
     sans: &[SanEntry],
     ca_expires: OffsetDateTime,
     server_expires: OffsetDateTime,
     out_dir: &Path,
-    out_zip: Option<&str>,
+    out_zip: Option<&Path>,
 ) {
     if let Some(zip_path) = out_zip {
-        println!("wrote {zip_path} containing {} files:", outputs.len());
+        println!(
+            "wrote {} containing {} files:",
+            zip_path.display(),
+            outputs.len()
+        );
     } else {
         println!("wrote {} files to {}:", outputs.len(), out_dir.display());
     }

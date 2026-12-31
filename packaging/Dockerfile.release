@@ -1,0 +1,16 @@
+# Minimal runtime image packaging a pre-built, CI-verified self-signed-cert
+# binary.  Mount a host directory at /work to receive generated PEM files.
+FROM ubuntu:24.04
+
+LABEL org.opencontainers.image.title="self-signed-cert" \
+      org.opencontainers.image.description="Tool to generate self-signed root CA, web server certs and keys" \
+      org.opencontainers.image.source="https://github.com/jgarzik/self-signed-cert-rs" \
+      org.opencontainers.image.licenses="MIT"
+
+COPY self-signed-cert /usr/local/bin/self-signed-cert
+COPY LICENSE /usr/share/licenses/self-signed-cert/LICENSE
+RUN mkdir -p /work && chown ubuntu:ubuntu /work
+
+USER ubuntu
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/self-signed-cert"]

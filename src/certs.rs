@@ -1,7 +1,7 @@
 //
 // src/certs.rs -- Root CA, certificate request and server certificate construction
 //
-// Copyright (c) 2024 Jeff Garzik
+// Copyright (c) 2024-2026 Jeff Garzik
 //
 // This file is part of the self-signed-cert software project covered under
 // the MIT License.  For the full license text, please see the LICENSE
@@ -18,10 +18,11 @@
 use crate::identity::SanEntry;
 use crate::spec::{CaSpec, ServerSpec, Subject};
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, CertificateSigningRequest, CidrSubnet,
-    CustomExtension, DistinguishedName, DnType, DnValue, ExtendedKeyUsagePurpose, GeneralSubtree,
-    IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose, NameConstraints, SanType, SerialNumber,
-    string::PrintableString,
+    BasicConstraints, Certificate, CertificateParams,
+    CertificateSigningRequest, CidrSubnet, CustomExtension, DistinguishedName,
+    DnType, DnValue, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer,
+    KeyIdMethod, KeyPair, KeyUsagePurpose, NameConstraints, SanType,
+    SerialNumber, string::PrintableString,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -66,7 +67,8 @@ pub(crate) fn unix_now() -> i64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("System clock is before the Unix epoch");
-    i64::try_from(now.as_secs()).expect("System clock beyond the range of time_t")
+    i64::try_from(now.as_secs())
+        .expect("System clock beyond the range of time_t")
 }
 
 /// The validity window for a certificate, as (`notBefore`, `notAfter`).
@@ -85,9 +87,18 @@ pub(crate) fn validity_window(
     base: i64,
     days: u32,
 ) -> Result<(OffsetDateTime, OffsetDateTime), rcgen::Error> {
-    let start = base - CLOCK_SKEW_SECS;
-    let end = start + i64::from(days) * SECS_PER_DAY - 1;
-    let at = |secs| OffsetDateTime::from_unix_timestamp(secs).map_err(|_| rcgen::Error::Time);
+    let start = base
+        .checked_sub(CLOCK_SKEW_SECS)
+        .ok_or(rcgen::Error::Time)?;
+    let span = i64::from(days)
+        .checked_mul(SECS_PER_DAY)
+        .and_then(|secs| secs.checked_sub(1))
+        .ok_or(rcgen::Error::Time)?;
+    let end = start.checked_add(span).ok_or(rcgen::Error::Time)?;
+    let at = |secs| {
+        OffsetDateTime::from_unix_timestamp(secs)
+            .map_err(|_| rcgen::Error::Time)
+    };
     Ok((at(start)?, at(end)?))
 }
 
@@ -99,7 +110,8 @@ fn random_serial() -> Result<SerialNumber, rcgen::Error> {
     // An all-zero draw (probability 2^-128) would encode serial 0, which
     // RFC 5280 forbids; draw again rather than bias the value.
     while bytes.iter().all(|b| *b == 0) {
-        aws_lc_rs::rand::fill(&mut bytes).map_err(|_| rcgen::Error::RingUnspecified)?;
+        aws_lc_rs::rand::fill(&mut bytes)
+            .map_err(|_| rcgen::Error::RingUnspecified)?;
     }
     Ok(SerialNumber::from_slice(&bytes))
 }
@@ -112,7 +124,10 @@ fn random_serial() -> Result<SerialNumber, rcgen::Error> {
 /// RFC describes; a standard method lets linters and people recompute the
 /// identifier.  Go's crypto/x509 has used this method since Go 1.25.
 fn key_identifier(key: &KeyPair) -> Vec<u8> {
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, key.public_key_raw());
+    let digest = aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        key.public_key_raw(),
+    );
     digest.as_ref()[..KEY_ID_LEN].to_vec()
 }
 
@@ -122,12 +137,16 @@ fn key_identifier(key: &KeyPair) -> Vec<u8> {
 /// other attributes are `UTF8String`, as RFC 5280 4.1.2.6 recommends.  An
 /// empty subject makes the encoder mark the subjectAltName critical, as RFC
 /// 5280 4.2.1.6 requires.
-fn distinguished_name(subject: &Subject) -> Result<DistinguishedName, rcgen::Error> {
+fn distinguished_name(
+    subject: &Subject,
+) -> Result<DistinguishedName, rcgen::Error> {
     let mut name = DistinguishedName::new();
     if let Some(country) = &subject.country {
         name.push(
             DnType::CountryName,
-            DnValue::PrintableString(PrintableString::try_from(country.as_str())?),
+            DnValue::PrintableString(PrintableString::try_from(
+                country.as_str(),
+            )?),
         );
     }
     let text_attributes = [
@@ -148,7 +167,9 @@ fn distinguished_name(subject: &Subject) -> Result<DistinguishedName, rcgen::Err
 fn subject_alt_names(sans: &[SanEntry]) -> Result<Vec<SanType>, rcgen::Error> {
     sans.iter()
         .map(|entry| match entry {
-            SanEntry::Dns(name) => Ok(SanType::DnsName(name.as_str().try_into()?)),
+            SanEntry::Dns(name) => {
+                Ok(SanType::DnsName(name.as_str().try_into()?))
+            }
             SanEntry::Ip(ip) => Ok(SanType::IpAddress(*ip)),
         })
         .collect()
@@ -160,7 +181,9 @@ fn subject_alt_names(sans: &[SanEntry]) -> Result<Vec<SanType>, rcgen::Error> {
 /// `GeneralSubtree`'s `PartialEq` compares them byte-for-byte.
 fn same_subtree(a: &GeneralSubtree, b: &GeneralSubtree) -> bool {
     match (a, b) {
-        (GeneralSubtree::DnsName(x), GeneralSubtree::DnsName(y)) => x.eq_ignore_ascii_case(y),
+        (GeneralSubtree::DnsName(x), GeneralSubtree::DnsName(y)) => {
+            x.eq_ignore_ascii_case(y)
+        }
         _ => a == b,
     }
 }
@@ -178,16 +201,18 @@ fn name_constraints(names: &[SanEntry]) -> NameConstraints {
     let mut permitted: Vec<GeneralSubtree> = Vec::new();
     for entry in names {
         let subtree = match entry {
-            SanEntry::Dns(name) => {
-                GeneralSubtree::DnsName(String::from(name.strip_prefix("*.").unwrap_or(name)))
-            }
+            SanEntry::Dns(name) => GeneralSubtree::DnsName(String::from(
+                name.strip_prefix("*.").unwrap_or(name),
+            )),
             SanEntry::Ip(ip) => {
                 let prefix = if ip.is_ipv4() {
                     IPV4_HOST_PREFIX
                 } else {
                     IPV6_HOST_PREFIX
                 };
-                GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(*ip, prefix))
+                GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(
+                    *ip, prefix,
+                ))
             }
         };
         if !permitted
@@ -238,11 +263,14 @@ pub(crate) fn create_root_ca_certificate(
 ) -> Result<(Certificate, CertificateParams), rcgen::Error> {
     let mut params = CertificateParams::default();
     params.distinguished_name = distinguished_name(&ca.subject)?;
-    (params.not_before, params.not_after) = validity_window(base_time, ca.days)?;
+    (params.not_before, params.not_after) =
+        validity_window(base_time, ca.days)?;
     params.serial_number = Some(random_serial()?);
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(CA_PATH_LEN));
-    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    params.key_identifier_method = KeyIdMethod::PreSpecified(key_identifier(key));
+    params.key_usages =
+        vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    params.key_identifier_method =
+        KeyIdMethod::PreSpecified(key_identifier(key));
     params.use_authority_key_identifier_extension = true;
     params.name_constraints = ca.constrain_to.as_deref().map(name_constraints);
 
@@ -283,7 +311,8 @@ pub(crate) fn sign_server_certificate(
     let mut params = CertificateParams::default();
     params.distinguished_name = distinguished_name(&server.subject)?;
     params.subject_alt_names = subject_alt_names(&server.sans)?;
-    (params.not_before, params.not_after) = validity_window(base_time, server.days)?;
+    (params.not_before, params.not_after) =
+        validity_window(base_time, server.days)?;
     params.serial_number = Some(random_serial()?);
     params.use_authority_key_identifier_extension = true;
 

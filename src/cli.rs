@@ -1,7 +1,7 @@
 //
 // src/cli.rs -- Command line arguments and their validation
 //
-// Copyright (c) 2024 Jeff Garzik
+// Copyright (c) 2024-2026 Jeff Garzik
 //
 // This file is part of the self-signed-cert software project covered under
 // the MIT License.  For the full license text, please see the LICENSE
@@ -10,7 +10,7 @@
 
 use crate::error::AppError;
 use crate::identity::{SanEntry, check_san, resolve_identity};
-use crate::keys::{KeyAlg, parse_rsa_bits, resolve_key_config};
+use crate::keys::{KeyAlg, KeyConfig, parse_rsa_bits, resolve_key_config};
 use crate::spec::{CaSpec, OutputSpec, ServerSpec, Settings, Subject};
 use clap::Parser;
 use std::path::PathBuf;
@@ -81,7 +81,7 @@ pub(crate) struct Args {
     #[arg(long, default_value = "server-cert.pem")]
     pub(crate) cert_out: String,
 
-    /// Key algorithm for both certificates [default: ecdsa-p256]
+    /// Key algorithm for both certificates [default: ecdsa-p384]
     #[arg(long, value_enum)]
     pub(crate) key_alg: Option<KeyAlg>,
 
@@ -223,7 +223,11 @@ pub(crate) const UB_LOCALITY_NAME: usize = 128;
 
 /// Reject a distinguished-name value that is empty or exceeds its RFC 5280
 /// upper bound
-pub(crate) fn check_dn_field(flag: &str, value: &str, max: usize) -> Result<(), AppError> {
+pub(crate) fn check_dn_field(
+    flag: &str,
+    value: &str,
+    max: usize,
+) -> Result<(), AppError> {
     if value.is_empty() {
         return Err(AppError::Config(format!("{flag} must not be empty")));
     }
@@ -245,7 +249,10 @@ pub(crate) fn check_dn_field(flag: &str, value: &str, max: usize) -> Result<(), 
 /// the extraction directory (zip-slip).  Loose output belongs under
 /// `--out-dir` for the same reason.  An empty value is the documented way to
 /// suppress an artifact and is left alone.
-pub(crate) fn check_output_name(flag: &str, value: &str) -> Result<(), AppError> {
+pub(crate) fn check_output_name(
+    flag: &str,
+    value: &str,
+) -> Result<(), AppError> {
     if value.is_empty() {
         return Ok(());
     }
@@ -282,7 +289,9 @@ fn check_san_flag(flag: &str, value: &str) -> Result<(), AppError> {
 /// gives an error naming the flag rather than an encoder failure.
 fn check_country(flag: &str, value: &str) -> Result<(), AppError> {
     check_dn_field(flag, value, UB_COUNTRY)?;
-    if value.len() != UB_COUNTRY || !value.chars().all(|c| c.is_ascii_uppercase()) {
+    if value.len() != UB_COUNTRY
+        || !value.chars().all(|c| c.is_ascii_uppercase())
+    {
         return Err(AppError::Config(format!(
             "{flag} must be a two-letter ISO 3166-1 country code such as US or DE, got {value:?}"
         )));
@@ -328,7 +337,9 @@ fn validate_args(args: &Args) -> Result<(), AppError> {
 
     for value in &args.san {
         if value.is_empty() {
-            return Err(AppError::Config(String::from("--san must not be empty")));
+            return Err(AppError::Config(String::from(
+                "--san must not be empty",
+            )));
         }
         check_san_flag("--san", value)?;
     }
@@ -383,8 +394,11 @@ const DEFAULT_CA_ORGANIZATION: &str = "self-signed-cert";
 /// Specific flags (`--ca-*`, `--srv-*`) override the shared flags (`--org`,
 /// `--city`, ...), matching the documented role of the shared flags as
 /// defaults for both certificates.
-fn specific_or_shared(specific: Option<&String>, shared: Option<&String>) -> Option<String> {
-    specific.or(shared).cloned()
+fn specific_or_shared(
+    specific: Option<&str>,
+    shared: Option<&str>,
+) -> Option<String> {
+    specific.or(shared).map(String::from)
 }
 
 /// An output file name; the empty string suppresses the file
@@ -393,14 +407,95 @@ fn output_name(value: String) -> Option<String> {
 }
 
 impl Args {
+    /// Build the root CA specification from validated CLI arguments
+    fn resolve_ca_spec(&self, constrain_to: Option<Vec<SanEntry>>) -> CaSpec {
+        CaSpec {
+            subject: Subject {
+                country: Some(
+                    specific_or_shared(
+                        self.ca_country.as_deref(),
+                        self.country.as_deref(),
+                    )
+                    .unwrap_or_else(|| String::from(DEFAULT_CA_COUNTRY)),
+                ),
+                state: specific_or_shared(
+                    self.ca_state.as_deref(),
+                    self.state.as_deref(),
+                ),
+                locality: specific_or_shared(
+                    self.ca_city.as_deref(),
+                    self.city.as_deref(),
+                ),
+                organization: Some(
+                    specific_or_shared(
+                        self.ca_org.as_deref(),
+                        self.org.as_deref(),
+                    )
+                    .unwrap_or_else(|| String::from(DEFAULT_CA_ORGANIZATION)),
+                ),
+                common_name: Some(
+                    specific_or_shared(
+                        self.ca_common_name.as_deref(),
+                        self.common_name.as_deref(),
+                    )
+                    .unwrap_or_else(|| String::from(DEFAULT_CA_COMMON_NAME)),
+                ),
+            },
+            constrain_to,
+            days: self.ca_expire.or(self.expire).unwrap_or(DEFAULT_CA_DAYS),
+        }
+    }
+
+    /// Build the server certificate specification from validated CLI arguments
+    fn resolve_server_spec(
+        &self,
+        common_name: Option<String>,
+        sans: Vec<SanEntry>,
+    ) -> ServerSpec {
+        ServerSpec {
+            subject: Subject {
+                // CA/Browser Forum BR 7.1.2.7.2: a domain-validated subject
+                // needs nothing beyond the common name, so add no defaults.
+                country: specific_or_shared(
+                    self.srv_country.as_deref(),
+                    self.country.as_deref(),
+                ),
+                state: specific_or_shared(
+                    self.srv_state.as_deref(),
+                    self.state.as_deref(),
+                ),
+                locality: specific_or_shared(
+                    self.srv_city.as_deref(),
+                    self.city.as_deref(),
+                ),
+                organization: specific_or_shared(
+                    self.srv_org.as_deref(),
+                    self.org.as_deref(),
+                ),
+                common_name,
+            },
+            sans,
+            client_auth: self.client_auth,
+            days: self
+                .srv_expire
+                .or(self.expire)
+                .unwrap_or(DEFAULT_SERVER_DAYS),
+        }
+    }
+
     /// Validate the arguments and resolve them into the settings for one run
     pub(crate) fn resolve(self) -> Result<Settings, AppError> {
         validate_args(&self)?;
-        let key = resolve_key_config(self.key_alg, self.rsa_bits).map_err(AppError::Config)?;
+        let key = resolve_key_config(self.key_alg, self.rsa_bits)
+            .map_err(AppError::Config)?;
 
         let mut identity = resolve_identity(
             &self.san,
-            specific_or_shared(self.srv_common_name.as_ref(), self.common_name.as_ref()).as_deref(),
+            specific_or_shared(
+                self.srv_common_name.as_deref(),
+                self.common_name.as_deref(),
+            )
+            .as_deref(),
         );
 
         // With no DNS SAN, OpenSSL checks the subject common name against the
@@ -423,44 +518,10 @@ impl Args {
             );
         }
 
-        let ca = CaSpec {
-            subject: Subject {
-                country: Some(
-                    specific_or_shared(self.ca_country.as_ref(), self.country.as_ref())
-                        .unwrap_or_else(|| String::from(DEFAULT_CA_COUNTRY)),
-                ),
-                state: specific_or_shared(self.ca_state.as_ref(), self.state.as_ref()),
-                locality: specific_or_shared(self.ca_city.as_ref(), self.city.as_ref()),
-                organization: Some(
-                    specific_or_shared(self.ca_org.as_ref(), self.org.as_ref())
-                        .unwrap_or_else(|| String::from(DEFAULT_CA_ORGANIZATION)),
-                ),
-                common_name: Some(
-                    specific_or_shared(self.ca_common_name.as_ref(), self.common_name.as_ref())
-                        .unwrap_or_else(|| String::from(DEFAULT_CA_COMMON_NAME)),
-                ),
-            },
-            constrain_to: constrained.then(|| identity.sans.clone()),
-            days: self.ca_expire.or(self.expire).unwrap_or(DEFAULT_CA_DAYS),
-        };
-
-        let server = ServerSpec {
-            subject: Subject {
-                // CA/Browser Forum BR 7.1.2.7.2: a domain-validated subject
-                // needs nothing beyond the common name, so add no defaults.
-                country: specific_or_shared(self.srv_country.as_ref(), self.country.as_ref()),
-                state: specific_or_shared(self.srv_state.as_ref(), self.state.as_ref()),
-                locality: specific_or_shared(self.srv_city.as_ref(), self.city.as_ref()),
-                organization: specific_or_shared(self.srv_org.as_ref(), self.org.as_ref()),
-                common_name: identity.common_name,
-            },
-            sans: identity.sans,
-            client_auth: self.client_auth,
-            days: self
-                .srv_expire
-                .or(self.expire)
-                .unwrap_or(DEFAULT_SERVER_DAYS),
-        };
+        let ca =
+            self.resolve_ca_spec(constrained.then(|| identity.sans.clone()));
+        let server =
+            self.resolve_server_spec(identity.common_name, identity.sans);
 
         // A certificate whose subject equals its issuer's is self-issued
         // (RFC 5280 3.2, 6.1): path builders take the leaf for a CA
@@ -477,7 +538,7 @@ impl Args {
 
         let output = OutputSpec {
             dir: PathBuf::from(self.out_dir),
-            zip: self.out_zip,
+            zip: self.out_zip.map(PathBuf::from),
             force: self.force,
             quiet: self.quiet,
             ca_key: output_name(self.ca_key_out),
@@ -493,6 +554,31 @@ impl Args {
             server,
             output,
         })
+    }
+}
+
+/// Warn when the user explicitly selects a key algorithm flagged for
+/// accelerated replacement under the Dec 2026 USG/NSA PQC guidance.
+pub(crate) fn warn_about_key_alg(key: KeyConfig) {
+    match key.alg {
+        KeyAlg::EcdsaP256 => eprintln!(
+            "warning: ecdsa-p256 is flagged for accelerated replacement by \
+             Dec 2026 USG/NSA PQC guidance (and Chrome distrusts P-256 CA \
+             keys in public chains from 2027-03-15); prefer ecdsa-p384 \
+             (or ml-dsa-65/ml-dsa-87 for private PQC roots)"
+        ),
+        KeyAlg::Ed25519 => eprintln!(
+            "warning: ed25519 is flagged for accelerated replacement by \
+             Dec 2026 USG/NSA PQC guidance (and is not accepted by \
+             browsers); prefer ecdsa-p384 (or ecdsa-p521 / ml-dsa-65 / \
+             ml-dsa-87 for non-browser stacks)"
+        ),
+        KeyAlg::EcdsaP384
+        | KeyAlg::EcdsaP521
+        | KeyAlg::Rsa
+        | KeyAlg::MlDsa44
+        | KeyAlg::MlDsa65
+        | KeyAlg::MlDsa87 => {}
     }
 }
 

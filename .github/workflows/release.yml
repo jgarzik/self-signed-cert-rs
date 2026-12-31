@@ -1,14 +1,26 @@
 name: Release
 
-# Pushing a tag vX.Y.Z (matching Cargo.toml's version) builds the Windows
-# .exe, checksums and attests it, and publishes a GitHub Release.  A pull request
-# that edits this file runs the build half only, so the workflow is exercised
-# before it is relied on.
+# Pushing a tag vX.Y.Z (matching Cargo.toml's version) builds static Linux
+# (.tar.gz, .deb, .rpm, and GHCR container image) and Windows x86-64 (.zip)
+# artifacts, verifies every build/package/container smoke test, and then
+# publishes the container image, GitHub Release, SHA256SUMS, and Sigstore
+# provenance attestations.  Pull requests touching release/packaging files and
+# workflow_dispatch run all build, packaging, and container smoke tests without
+# publishing.
 on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml"]
+    paths:
+      - ".github/workflows/release.yml"
+      - "packaging/**"
+      - "scripts/package_release.py"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Dry-run version label (e.g. v2.1.0-rc.1); does not publish"
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -20,7 +32,193 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  build-linux:
+    name: build (linux x86-64 musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      RUSTFLAGS: -C linker=musl-gcc -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Resolve release version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          pkg_ver=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          # Only an actual tag push publishes; manual workflow_dispatch on a
+          # tag stays a dry run.
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] \
+             && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ver="${GITHUB_REF#refs/tags/}"
+            if [ "$ver" != "v$pkg_ver" ]; then
+              echo "::error::tag $ver does not match Cargo.toml version $pkg_ver"
+              exit 1
+            fi
+            is_tag=true
+          else
+            ver="${INPUT_VERSION:-v$pkg_ver}"
+            is_tag=false
+          fi
+          if [[ ! "$ver" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::invalid release version '$ver'"
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "is_tag=$is_tag" >> "$GITHUB_OUTPUT"
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - run: >-
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-linux-musl
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: Verify static linkage and smoke test Linux binary
+        env:
+          IS_TAG: ${{ steps.meta.outputs.is_tag }}
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release/self-signed-cert"
+          if readelf -l "$bin" | grep -q INTERP; then
+            echo "::error::$bin is dynamically linked; expected a static musl binary"
+            exit 1
+          fi
+          got=$("$bin" --version)
+          echo "$got"
+          if [ "$IS_TAG" = "true" ]; then
+            want="self-signed-cert ${GITHUB_REF_NAME#v}"
+            if [ "$got" != "$want" ]; then
+              echo "::error::expected '$want', got '$got'"
+              exit 1
+            fi
+          fi
+          out="$RUNNER_TEMP/smoke-linux"
+          mkdir -p "$out"
+          "$bin" --out-dir "$out"
+          test -s "$out/ca-cert.pem" && test -s "$out/server-cert.pem"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: self-signed-cert-linux-x86_64
+          path: target/x86_64-unknown-linux-musl/release/self-signed-cert
+          if-no-files-found: error
+          retention-days: 1
+
+  packages-linux:
+    name: package (tar.gz, deb, rpm)
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: self-signed-cert-linux-x86_64
+          path: bin
+      - name: Install rpmbuild
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+      - name: Build .tar.gz, .deb, and .rpm
+        env:
+          VERSION: ${{ needs.build-linux.outputs.version }}
+        run: |
+          set -euo pipefail
+          chmod 0755 bin/self-signed-cert
+          python3 scripts/package_release.py \
+            --version "$VERSION" \
+            --binary bin/self-signed-cert \
+            --out-dir dist \
+            --no-checksums
+          ls -lh dist
+      - name: Verify .deb on Debian 12 and check .rpm metadata
+        run: |
+          set -euo pipefail
+          dpkg-deb --info dist/*.deb
+          # Install and run inside Debian 12 (glibc 2.36) to prove the package
+          # works on older Linux distributions, not only the build runner.
+          docker run --rm -v "$PWD/dist:/dist:ro" debian:12 bash -euo pipefail -c '
+            dpkg -i /dist/*.deb
+            /usr/bin/self-signed-cert --version
+            out=$(mktemp -d)
+            /usr/bin/self-signed-cert --out-dir "$out"
+            test -s "$out/ca-cert.pem" && test -s "$out/server-cert.pem"
+            dpkg -r self-signed-cert
+          '
+          rpm -qpi dist/*.rpm
+          rpm -qpl dist/*.rpm
+          reqs=$(rpm -qpR dist/*.rpm)
+          echo "$reqs"
+          if grep -q "GLIBC_" <<< "$reqs"; then
+            echo "::error::RPM unexpectedly depends on glibc symbols"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  docker:
+    name: container image smoke test
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: self-signed-cert-linux-x86_64
+          path: docker-ctx
+      - name: Stage Docker context
+        run: |
+          chmod 0755 docker-ctx/self-signed-cert
+          cp LICENSE docker-ctx/LICENSE
+      - uses: docker/setup-buildx-action@v4
+      - name: Build Docker image locally
+        uses: docker/build-push-action@v7
+        with:
+          context: docker-ctx
+          file: packaging/Dockerfile.release
+          platforms: linux/amd64
+          load: true
+          tags: self-signed-cert:smoke
+      - name: Smoke test Docker image with host UID/GID
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/smoke-docker"
+          mkdir -p "$out"
+          docker run --rm --user "$(id -u):$(id -g)" -v "$out:/work" \
+            self-signed-cert:smoke --version
+          docker run --rm --user "$(id -u):$(id -g)" -v "$out:/work" \
+            self-signed-cert:smoke
+          test -r "$out/ca-key.pem" && test -s "$out/ca-key.pem"
+          test -r "$out/server-key.pem" && test -s "$out/server-key.pem"
+          test -s "$out/ca-cert.pem" && test -s "$out/server-cert.pem"
+
+  build-windows:
     name: build (windows x86-64)
     runs-on: windows-latest
     timeout-minutes: 45
@@ -38,7 +236,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - run: >-
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-windows
       - run: cargo build --release --locked --target "$TARGET"
 
       - name: Check the .exe needs no Visual C++ Redistributable
@@ -47,74 +250,187 @@ jobs:
           bin="target/$TARGET/release/self-signed-cert.exe"
           for dll in VCRUNTIME140.dll MSVCP140.dll; do
             if grep -qai "$dll" "$bin"; then
-              echo "::error::$bin imports $dll, absent from a stock Windows install"; exit 1
+              echo "::error::$bin imports $dll, absent from a stock Windows install"
+              exit 1
             fi
           done
 
-      - name: Smoke test
+      - name: Smoke test Windows binary
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/smoke"
+          out="$RUNNER_TEMP/smoke-win"
           mkdir -p "$out"
           "target/$TARGET/release/self-signed-cert.exe" --out-dir "$out"
           test -s "$out/server-cert.pem" && test -s "$out/ca-cert.pem"
 
-      - name: Package
+      - name: Package Windows zip
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          pkg_ver=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] \
+             && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ver="${GITHUB_REF#refs/tags/}"
+          else
+            ver="${INPUT_VERSION:-v$pkg_ver}"
+          fi
+          if [[ ! "$ver" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::invalid release version '$ver'"
+            exit 1
+          fi
+          version="${ver#v}"
           name="self-signed-cert-$version-win64"
           mkdir -p "dist/$name"
           cp README.md LICENSE "target/$TARGET/release/self-signed-cert.exe" "dist/$name/"
           (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
           rm -r "dist/$name"
-          ls -l dist
+          ls -lh dist
       - uses: actions/upload-artifact@v7
         with:
-          name: dist
+          name: windows-packages
           path: dist/*
           if-no-files-found: error
+          retention-days: 7
 
   publish:
-    name: publish release
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    name: publish release and container
+    needs: [build-linux, packages-linux, docker, build-windows]
+    if: github.event_name == 'push' && needs.build-linux.outputs.is_tag == 'true'
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write # create the release
-      id-token: write # sign the attestation
-      attestations: write # store the attestation
+      packages: write # push container image to GHCR
+      id-token: write # sign the attestations
+      attestations: write # store the attestations
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Check the tag matches Cargo.toml
+          fetch-depth: 0
+      - name: Refuse to overwrite an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-linux.outputs.version }}
         run: |
-          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists; refusing to overwrite published assets"
             exit 1
           fi
       - uses: actions/download-artifact@v8
         with:
-          name: dist
+          name: self-signed-cert-linux-x86_64
+          path: docker-ctx
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-packages
+          path: dist
+      - name: Stage Docker context
+        run: |
+          chmod 0755 docker-ctx/self-signed-cert
+          cp LICENSE docker-ctx/LICENSE
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute monotonic container tags
+        id: docker_tags
+        env:
+          TAG: ${{ needs.build-linux.outputs.version }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/self-signed-cert
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          image = os.environ["IMAGE"].lower()
+          tag = os.environ["TAG"]
+          m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", tag)
+          if not m:
+              raise SystemExit(f"invalid release tag: {tag!r}")
+          major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+          pre = m.group(4)
+          cur = (major, minor, patch)
+
+          tags = [f"{image}:{major}.{minor}.{patch}" + (f"-{pre}" if pre else "")]
+          if pre is None:
+              out = subprocess.check_output(["git", "tag", "-l", "v*"], text=True)
+              stable = []
+              for line in out.splitlines():
+                  sm = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", line.strip())
+                  if sm:
+                      stable.append(
+                          (int(sm.group(1)), int(sm.group(2)), int(sm.group(3)))
+                      )
+              if not any(v[0] == major and v[1] == minor and v > cur for v in stable):
+                  tags.append(f"{image}:{major}.{minor}")
+              if not any(v[0] == major and v > cur for v in stable):
+                  tags.append(f"{image}:{major}")
+              if not any(v > cur for v in stable):
+                  tags.append(f"{image}:latest")
+
+          print("Computed container tags:", tags)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("image=" + image + "\n")
+              fh.write("tags<<EOF\n" + "\n".join(tags) + "\nEOF\n")
+          PY
+      - name: Extract Docker OCI labels
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.docker_tags.outputs.image }}
+          flavor: |
+            latest=false
+      - name: Push Docker image to GHCR
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: docker-ctx
+          file: packaging/Dockerfile.release
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ steps.docker_tags.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      - name: Attest Docker image build provenance
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ steps.docker_tags.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
       - name: Checksums
         run: |
+          set -euo pipefail
           cd dist
-          sha256sum -- * > SHA256SUMS
+          LC_ALL=C sha256sum -- * > SHA256SUMS
+          sha256sum -c SHA256SUMS
           cat SHA256SUMS
       # Users verify with: gh attestation verify <file> --repo <owner>/<repo>
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest@v4
         with:
           subject-path: dist/*
-      - name: Create the GitHub Release
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-linux.outputs.version }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          set -euo pipefail
+          extra_flags=()
+          if [[ "$TAG" == *-* ]]; then
+            extra_flags+=(--prerelease)
+          fi
+          gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes
+            --title "$TAG" \
+            --generate-notes \
+            "${extra_flags[@]}"

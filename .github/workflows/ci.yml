@@ -1,4 +1,4 @@
-name: Rust
+name: CI
 
 on:
   # Branch pushes are covered by their pull request; building main as well
@@ -12,8 +12,8 @@ on:
     - cron: "17 6 * * 1"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege: nothing by default, read-only checkout per job.
 permissions: {}
@@ -25,7 +25,7 @@ env:
 jobs:
   lint:
     name: rustfmt + clippy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -33,7 +33,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: >-
+          rustup toolchain install stable --profile minimal
+          --component rustfmt,clippy && rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -44,7 +46,7 @@ jobs:
 
   msrv:
     name: MSRV (rust-version in Cargo.toml)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -54,7 +56,9 @@ jobs:
           persist-credentials: false
       - name: Read rust-version from Cargo.toml
         id: msrv
-        run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+        run: >-
+          echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          >> "$GITHUB_OUTPUT"
       - run: rustup toolchain install "$MSRV" --profile minimal && rustup default "$MSRV"
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
@@ -66,7 +70,7 @@ jobs:
 
   audit:
     name: cargo audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -74,10 +78,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # A prebuilt cargo-audit from install-action (checksum-verified) instead
-      # of rustsec/audit-check, which compiles cargo-audit on every run, needs
-      # checks: write to report, and still targets the deprecated Node 20.
-      # Latest release: a newer scanner only finds more.
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
@@ -85,7 +85,7 @@ jobs:
 
   pkilint:
     name: pkilint (CA/Browser Forum + RFC 5280 profile lint)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -114,7 +114,7 @@ jobs:
       - name: Lint generated certificates
         shell: python {0}
         run: |
-          """Lint generated certificates with pkilint; fail on any unexpected finding."""
+          """Lint generated certificates with pkilint; fail on unexpected findings."""
           import json
           import os
           import subprocess
@@ -123,41 +123,48 @@ jobs:
 
           BIN = os.environ.get("SSC_BIN", "target/release/self-signed-cert")
 
-          # Findings inherent to a private test CA, or deliberate, documented choices.
-          # Anything else fails the job.
+          # Findings inherent to a private test CA, or deliberate choices.
           ROOT_OK = {
-              "cabf.ca_certificate_no_digital_signature_bit",  # root never signs OCSP
-              "cabf.serverauth.root_basic_constraints_pathlenconstraint_present",  # pathLen 0: leaves only
-              "cabf.serverauth.root.unknown_extension_present",  # nameConstraints on the root
-              "cabf.internal_domain_name",  # localhost in the name constraints
+              "cabf.ca_certificate_no_digital_signature_bit",
+              "cabf.serverauth.root_basic_constraints_pathlenconstraint_present",
+              "cabf.serverauth.root.unknown_extension_present",
+              "cabf.internal_domain_name",
               "pkix.subject_key_identifier_rfc7093_method_1_identified",
           }
           LEAF_OK = {
-              "cabf.internal_domain_name",  # localhost
-              "cabf.internal_ip_address",  # 127.0.0.1, ::1
-              "cabf.serverauth.dv.common_name_attribute_present",  # CN kept, equal to a SAN
-              "cabf.serverauth.subscriber.authority_info_access_extension_absent",  # no CA infrastructure
-              "cabf.serverauth.subscriber.certificate_policies_extension_absent",  # CA/B OIDs are for public CAs
-              "cabf.serverauth.subscriber.revocation_information_absent",  # no CRL/OCSP service
+              "cabf.internal_domain_name",
+              "cabf.internal_ip_address",
+              "cabf.serverauth.dv.common_name_attribute_present",
+              "cabf.serverauth.subscriber.authority_info_access_extension_absent",
+              "cabf.serverauth.subscriber.certificate_policies_extension_absent",
+              "cabf.serverauth.subscriber.revocation_information_absent",
               "msft.end_entity.revocation_information_absent",
           }
-          # Algorithms the CA/B Forum profile does not admit: checked against RFC 5280 only
+          # Algorithms the CA/B Forum profile does not admit: RFC 5280 only.
           PKIX_OK = {
-              "pkix.invalid_domain_name_syntax",  # pkilint rejects single-label "localhost"
-              "pkix.certificate_skid_end_entity_missing",  # BR 7.1.2.7.6 overrides RFC 5280's SHOULD
+              "pkix.invalid_domain_name_syntax",
+              "pkix.certificate_skid_end_entity_missing",
               "pkix.subject_key_identifier_rfc7093_method_1_identified",
-              "pkix.unsupported_algorithm",  # pkilint cannot verify ML-DSA signatures
+              "pkix.unsupported_algorithm",
           }
 
 
           def lint(tool, args):
-              """Run a pkilint tool; return the set of finding codes (crash = failure)."""
-              out = subprocess.run([tool, "lint", "-f", "JSON", *args], capture_output=True, text=True)
+              """Run a pkilint tool; return the set of finding codes."""
+              out = subprocess.run(
+                  [tool, "lint", "-f", "JSON", *args],
+                  capture_output=True,
+                  text=True,
+              )
               try:
                   results = json.loads(out.stdout)["results"]
               except (json.JSONDecodeError, KeyError):
-                  sys.exit(f"{tool} {args} produced no JSON:\n{out.stdout}\n{out.stderr}")
-              return {f["code"] for r in results for f in r["finding_descriptions"]}
+                  sys.exit(
+                      f"{tool} {args} produced no JSON:\n{out.stdout}\n{out.stderr}"
+                  )
+              return {
+                  f["code"] for r in results for f in r["finding_descriptions"]
+              }
 
 
           failures = []
@@ -172,28 +179,52 @@ jobs:
 
 
           CABF_RUNS = [
-              ["--key-alg", "ecdsa-p256"],
+              [],
               ["--key-alg", "ecdsa-p384"],
+              ["--key-alg", "ecdsa-p521"],
+              ["--key-alg", "ecdsa-p256"],
               ["--key-alg", "rsa"],
               ["--key-alg", "rsa", "--rsa-bits", "4096"],
               ["--san", "www.example.com", "--san", "203.0.113.7"],
               ["--client-auth"],
           ]
-          PKIX_RUNS = [["--key-alg", alg] for alg in ("ed25519", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87")]
+          PKIX_RUNS = [
+              ["--key-alg", alg]
+              for alg in ("ed25519", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87")
+          ]
 
           for args in CABF_RUNS + PKIX_RUNS:
               with tempfile.TemporaryDirectory() as d:
                   subprocess.run([BIN, "-q", "-o", d, *args], check=True)
                   root, leaf = f"{d}/ca-cert.pem", f"{d}/server-cert.pem"
-                  label = " ".join(args)
+                  label = " ".join(args) if args else "(default)"
                   if args in CABF_RUNS:
-                      check(f"[{label}] root", lint("lint_cabf_serverauth_cert", ["-t", "ROOT-CA", root]), ROOT_OK)
-                      check(f"[{label}] leaf", lint("lint_cabf_serverauth_cert", ["-t", "DV-FINAL-CERTIFICATE", leaf]), LEAF_OK)
-                      check(f"[{label}] chain", lint("lint_pkix_signer_signee_cert_chain", [root, leaf]), set())
+                      check(
+                          f"[{label}] root",
+                          lint("lint_cabf_serverauth_cert", ["-t", "ROOT-CA", root]),
+                          ROOT_OK,
+                      )
+                      check(
+                          f"[{label}] leaf",
+                          lint(
+                              "lint_cabf_serverauth_cert",
+                              ["-t", "DV-FINAL-CERTIFICATE", leaf],
+                          ),
+                          LEAF_OK,
+                      )
+                      check(
+                          f"[{label}] chain",
+                          lint("lint_pkix_signer_signee_cert_chain", [root, leaf]),
+                          set(),
+                      )
                   else:
                       check(f"[{label}] root", lint("lint_pkix_cert", [root]), PKIX_OK)
                       check(f"[{label}] leaf", lint("lint_pkix_cert", [leaf]), PKIX_OK)
-                      check(f"[{label}] chain", lint("lint_pkix_signer_signee_cert_chain", [root, leaf]), PKIX_OK)
+                      check(
+                          f"[{label}] chain",
+                          lint("lint_pkix_signer_signee_cert_chain", [root, leaf]),
+                          PKIX_OK,
+                      )
 
           if failures:
               sys.exit("pkilint found unexpected issues:\n  " + "\n  ".join(failures))
@@ -201,7 +232,7 @@ jobs:
 
   linux-ubuntu:
     name: linux-ubuntu
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -213,9 +244,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build
+      - name: Run debug tests
+        run: cargo test --locked --verbose
+      - name: Build release
         run: cargo build --release --locked --verbose
-      - name: Run tests
+      - name: Run release tests
         run: cargo test --release --locked --verbose
 
   macos-homebrew:
@@ -301,3 +334,4 @@ jobs:
         with:
           name: self-signed-cert-win64-exe
           path: target/release/self-signed-cert.exe
+          retention-days: 7
