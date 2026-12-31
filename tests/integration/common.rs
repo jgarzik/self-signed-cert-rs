@@ -739,8 +739,8 @@ pub(crate) fn generate_ok(args: &[&str]) -> TempDir {
     temp_dir
 }
 
-pub(crate) const ALL_KEY_ALGS: [&str; 4] =
-    ["ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"];
+pub(crate) const ALL_KEY_ALGS: [&str; 5] =
+    ["ecdsa-p384", "ecdsa-p521", "ecdsa-p256", "ed25519", "rsa"];
 
 /// A certificate's validity period in seconds, counted inclusively.
 ///

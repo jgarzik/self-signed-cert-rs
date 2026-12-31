@@ -211,7 +211,7 @@ is Merkle Tree Certificates, not ML-DSA in X.509.
 The CLI interface is described via `--help`:
 
 <!-- BEGIN HELP -->
-```
+```text
 Tool to generate self-signed root CA, web server certs and keys
 
 Usage: self-signed-cert [OPTIONS]
@@ -219,7 +219,7 @@ Usage: self-signed-cert [OPTIONS]
 Options:
   -o, --out-dir <OUT_DIR>
           Output directory for PEM files
-          
+
           [default: .]
 
       --out-zip <OUT_ZIP>
@@ -233,23 +233,23 @@ Options:
 
       --ca-key-out <CA_KEY_OUT>
           root CA private key output path
-          
+
           Pass an empty string to suppress this file.
-          
+
           [default: ca-key.pem]
 
       --ca-cert-out <CA_CERT_OUT>
           root CA cert output path
-          
+
           Pass an empty string to suppress this file.
-          
+
           [default: ca-cert.pem]
 
       --key-out <KEY_OUT>
           server private key output path
-          
+
           Pass an empty string to suppress this file.
-          
+
           [default: server-key.pem]
 
       --csr-out <CSR_OUT>
@@ -257,46 +257,47 @@ Options:
 
       --cert-out <CERT_OUT>
           server cert output path
-          
+
           Pass an empty string to suppress this file.
-          
+
           [default: server-cert.pem]
 
       --key-alg <KEY_ALG>
-          Key algorithm for both certificates [default: ecdsa-p256]
+          Key algorithm for both certificates [default: ecdsa-p384]
 
           Possible values:
-          - ecdsa-p256: NIST P-256, signed with SHA-256
           - ecdsa-p384: NIST P-384, signed with SHA-384
-          - ed25519:    Edwards-curve DSA, no separate digest; not accepted by browsers
+          - ecdsa-p521: NIST P-521, signed with SHA-512
+          - ecdsa-p256: NIST P-256, signed with SHA-256; discouraged by Dec 2026 USG guidance
+          - ed25519:    Edwards-curve DSA; not accepted by browsers, discouraged by Dec 2026 USG guidance
           - rsa:        RSA at --rsa-bits, signed with SHA-256
-          - ml-dsa-44:  ML-DSA-44, post-quantum; TLS 1.3 only, not yet in browsers by default
-          - ml-dsa-65:  ML-DSA-65, post-quantum; TLS 1.3 only, not yet in browsers by default
-          - ml-dsa-87:  ML-DSA-87, post-quantum; TLS 1.3 only, not yet in browsers by default
+          - ml-dsa-44:  ML-DSA-44, post-quantum; TLS 1.3 only, private roots only
+          - ml-dsa-65:  ML-DSA-65, post-quantum; TLS 1.3 only, private roots only
+          - ml-dsa-87:  ML-DSA-87, post-quantum; TLS 1.3 only, private roots only
 
       --rsa-bits <RSA_BITS>
           RSA key size in bits: 2048, 3072 or 4096 [default: 2048]
-          
+
           Implies `--key-alg rsa` when given on its own.
 
       --san <SAN>
           Subject alternative name for the server cert; repeatable.
-          
+
           IP addresses and DNS names are told apart automatically. Defaults to localhost plus the IPv4 and IPv6 loopback addresses. A wildcard must be the whole leftmost label, as in *.app.test; give internationalized names in their xn-- (punycode) form.
 
       --client-auth
           Server cert: also allow it to authenticate a TLS client
-          
+
           Adds the clientAuth extended key usage, so the same certificate can stand in for either side of a mutual-TLS test.  Off by default: publicly trusted certificates are serverAuth only from 2027-03-15 (Chrome Root Program policy 1.8).
 
       --srv-common-name <SRV_COMMON_NAME>
           Server cert: common name, at most 64 characters [default: localhost]
-          
+
           Modern TLS clients match on the subject alternative name, not this field; it is copied into the SAN so that it still has an effect.
 
       --srv-country <SRV_COUNTRY>
           Server cert: country code
-          
+
           Omitted by default: a server certificate identifies a host, which the subject alternative name already names.
 
       --srv-state <SRV_STATE>
@@ -310,7 +311,7 @@ Options:
 
       --srv-expire <SRV_EXPIRE>
           Server cert: days until expiration [default: 99]
-          
+
           The default is the CA/Browser Forum's limit for publicly trusted certificates.  Apple platforms reject privately-rooted server certificates valid for more than 825 days.
 
       --ca-common-name <CA_COMMON_NAME>
@@ -330,7 +331,7 @@ Options:
 
       --no-name-constraints
           Do not restrict the root CA to the server certificate's names
-          
+
           By default the root carries name constraints permitting only the server certificate's DNS names (and their subdomains) and IP addresses, so a leaked CA key cannot mint a TLS certificate for any other site.  Pass this to sign other names with the CA key later.
 
       --ca-expire <CA_EXPIRE>

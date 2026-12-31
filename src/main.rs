@@ -20,7 +20,7 @@ use crate::certs::{
     create_root_ca_certificate, generate_web_server_csr,
     sign_server_certificate, unix_now, validity_window,
 };
-use crate::cli::{Args, warn_about_validity};
+use crate::cli::{Args, warn_about_key_alg, warn_about_validity};
 use crate::error::{AppError, CryptoContext};
 use crate::keys::generate_private_key;
 use crate::output::{
@@ -35,6 +35,7 @@ use std::process::ExitCode;
 fn run() -> Result<(), AppError> {
     let settings = Args::parse().resolve()?;
     check_output_plan(&settings.output)?;
+    warn_about_key_alg(settings.key);
     warn_about_validity(&settings);
     let Settings {
         key: key_cfg,

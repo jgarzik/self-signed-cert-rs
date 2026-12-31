@@ -10,7 +10,7 @@
 
 use crate::error::AppError;
 use crate::identity::{SanEntry, check_san, resolve_identity};
-use crate::keys::{KeyAlg, parse_rsa_bits, resolve_key_config};
+use crate::keys::{KeyAlg, KeyConfig, parse_rsa_bits, resolve_key_config};
 use crate::spec::{CaSpec, OutputSpec, ServerSpec, Settings, Subject};
 use clap::Parser;
 use std::path::PathBuf;
@@ -81,7 +81,7 @@ pub(crate) struct Args {
     #[arg(long, default_value = "server-cert.pem")]
     pub(crate) cert_out: String,
 
-    /// Key algorithm for both certificates [default: ecdsa-p256]
+    /// Key algorithm for both certificates [default: ecdsa-p384]
     #[arg(long, value_enum)]
     pub(crate) key_alg: Option<KeyAlg>,
 
@@ -554,6 +554,31 @@ impl Args {
             server,
             output,
         })
+    }
+}
+
+/// Warn when the user explicitly selects a key algorithm flagged for
+/// accelerated replacement under the Dec 2026 USG/NSA PQC guidance.
+pub(crate) fn warn_about_key_alg(key: KeyConfig) {
+    match key.alg {
+        KeyAlg::EcdsaP256 => eprintln!(
+            "warning: ecdsa-p256 is flagged for accelerated replacement by \
+             Dec 2026 USG/NSA PQC guidance (and Chrome distrusts P-256 CA \
+             keys in public chains from 2027-03-15); prefer ecdsa-p384, \
+             ecdsa-p521, or ml-dsa-65/ml-dsa-87"
+        ),
+        KeyAlg::Ed25519 => eprintln!(
+            "warning: ed25519 is flagged for accelerated replacement by \
+             Dec 2026 USG/NSA PQC guidance (and is not accepted by \
+             browsers); prefer ecdsa-p384, ecdsa-p521, or \
+             ml-dsa-65/ml-dsa-87"
+        ),
+        KeyAlg::EcdsaP384
+        | KeyAlg::EcdsaP521
+        | KeyAlg::Rsa
+        | KeyAlg::MlDsa44
+        | KeyAlg::MlDsa65
+        | KeyAlg::MlDsa87 => {}
     }
 }
 

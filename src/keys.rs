@@ -16,29 +16,32 @@ use rustls_pki_types::PrivatePkcs8KeyDer;
 
 /// Key algorithm for both the root CA and the server certificate.
 ///
-/// The default follows Mozilla's "Modern" server-side TLS profile, which is
-/// ECDSA P-256/P-384 only.  RSA remains available for older peers and for
+/// The default is ECDSA P-384, matching the Dec 2026 USG/NSA interim guidance
+/// to stay on P-384 or P-521 among classical prime-field curves while moving
+/// off P-256 and Ed25519.  RSA remains available for older peers and for
 /// compliance regimes that still mandate it; note that no RSA key size offers
 /// any resistance to a quantum adversary, so a larger modulus is not a
 /// post-quantum hedge.  ML-DSA (FIPS 204, in certificates per RFC 9881) is
 /// for testing post-quantum TLS 1.3 stacks with private roots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum KeyAlg {
-    /// NIST P-256, signed with SHA-256
-    EcdsaP256,
     /// NIST P-384, signed with SHA-384
     EcdsaP384,
-    /// Edwards-curve DSA, no separate digest; not accepted by browsers
+    /// NIST P-521, signed with SHA-512
+    EcdsaP521,
+    /// NIST P-256, signed with SHA-256; discouraged by Dec 2026 USG guidance
+    EcdsaP256,
+    /// Edwards-curve DSA; not accepted by browsers, discouraged by Dec 2026 USG guidance
     Ed25519,
     /// RSA at --rsa-bits, signed with SHA-256
     Rsa,
-    /// ML-DSA-44, post-quantum; TLS 1.3 only, not yet in browsers by default
+    /// ML-DSA-44, post-quantum; TLS 1.3 only, private roots only
     #[value(name = "ml-dsa-44")]
     MlDsa44,
-    /// ML-DSA-65, post-quantum; TLS 1.3 only, not yet in browsers by default
+    /// ML-DSA-65, post-quantum; TLS 1.3 only, private roots only
     #[value(name = "ml-dsa-65")]
     MlDsa65,
-    /// ML-DSA-87, post-quantum; TLS 1.3 only, not yet in browsers by default
+    /// ML-DSA-87, post-quantum; TLS 1.3 only, private roots only
     #[value(name = "ml-dsa-87")]
     MlDsa87,
 }
@@ -54,8 +57,9 @@ impl KeyConfig {
     /// Human-readable name for the summary
     pub(crate) fn describe(self) -> String {
         match self.alg {
-            KeyAlg::EcdsaP256 => String::from("ECDSA P-256"),
             KeyAlg::EcdsaP384 => String::from("ECDSA P-384"),
+            KeyAlg::EcdsaP521 => String::from("ECDSA P-521"),
+            KeyAlg::EcdsaP256 => String::from("ECDSA P-256"),
             KeyAlg::Ed25519 => String::from("Ed25519"),
             KeyAlg::Rsa => format!("RSA {} bit", self.rsa_bits),
             KeyAlg::MlDsa44 => String::from("ML-DSA-44"),
@@ -100,7 +104,7 @@ pub(crate) fn resolve_key_config(
     let alg = match (key_alg, rsa_bits) {
         (Some(alg), _) => alg,
         (None, Some(_)) => KeyAlg::Rsa,
-        (None, None) => KeyAlg::EcdsaP256,
+        (None, None) => KeyAlg::EcdsaP384,
     };
 
     if rsa_bits.is_some() && alg != KeyAlg::Rsa {
@@ -123,8 +127,9 @@ pub(crate) fn signature_algorithm(
     cfg: KeyConfig,
 ) -> &'static SignatureAlgorithm {
     match cfg.alg {
-        KeyAlg::EcdsaP256 => &rcgen::PKCS_ECDSA_P256_SHA256,
         KeyAlg::EcdsaP384 => &rcgen::PKCS_ECDSA_P384_SHA384,
+        KeyAlg::EcdsaP521 => &rcgen::PKCS_ECDSA_P521_SHA512,
+        KeyAlg::EcdsaP256 => &rcgen::PKCS_ECDSA_P256_SHA256,
         KeyAlg::Ed25519 => &rcgen::PKCS_ED25519,
         KeyAlg::Rsa => &rcgen::PKCS_RSA_SHA256,
         KeyAlg::MlDsa44 => &rcgen::PKCS_ML_DSA_44,
@@ -143,8 +148,9 @@ pub(crate) fn generate_private_key(
             rsa_key_size(cfg)?,
         ),
         KeyAlg::Ed25519 => generate_ed25519_key(),
-        KeyAlg::EcdsaP256
-        | KeyAlg::EcdsaP384
+        KeyAlg::EcdsaP384
+        | KeyAlg::EcdsaP521
+        | KeyAlg::EcdsaP256
         | KeyAlg::MlDsa44
         | KeyAlg::MlDsa65
         | KeyAlg::MlDsa87 => KeyPair::generate_for(signature_algorithm(cfg)),

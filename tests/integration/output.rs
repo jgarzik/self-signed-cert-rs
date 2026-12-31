@@ -209,7 +209,7 @@ fn test_summary_on_stdout() {
         );
     }
     assert!(
-        stdout.contains("P-256"),
+        stdout.contains("P-384"),
         "Summary should report the key algorithm, got: {stdout}"
     );
     assert!(

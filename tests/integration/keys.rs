@@ -199,20 +199,26 @@ fn test_leaf_key_usage_rsa() {
 }
 
 #[test]
-fn test_default_key_alg_is_ecdsa_p256() {
-    // Mozilla's "Modern" server-side TLS profile is ECDSA P-256/P-384 only.
+fn test_default_key_alg_is_ecdsa_p384() {
+    // Dec 2026 USG/NSA interim guidance keeps P-384 and P-521 while phasing
+    // out P-256 and Ed25519.
     let (temp_dir, output) = run_cert_generator(&[]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        output.stderr.is_empty(),
+        "Default key algorithm must not emit warnings, got: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     for key in ["ca-key.pem", "server-key.pem"] {
         let text = get_key_text(&temp_dir.path().join(key));
         assert!(
-            text.contains("prime256v1") || text.contains("P-256"),
-            "{key} should be an ECDSA P-256 key, got: {text}"
+            text.contains("secp384r1") || text.contains("P-384"),
+            "{key} should be an ECDSA P-384 key, got: {text}"
         );
     }
 
@@ -220,6 +226,10 @@ fn test_default_key_alg_is_ecdsa_p256() {
     assert!(
         cert_text.contains("id-ecPublicKey"),
         "Default leaf should carry an EC public key, got: {cert_text}"
+    );
+    assert!(
+        cert_text.contains("ecdsa-with-SHA384"),
+        "Default leaf should be signed with SHA-384, got: {cert_text}"
     );
 }
 
@@ -236,7 +246,7 @@ fn test_ec_key_uses_named_curve() {
 
     let text = get_key_text(&temp_dir.path().join("server-key.pem"));
     assert!(
-        text.contains("ASN1 OID: prime256v1"),
+        text.contains("ASN1 OID: secp384r1"),
         "EC key should name its curve, got: {text}"
     );
     assert!(
@@ -251,6 +261,11 @@ fn test_key_alg_ecdsa_p384() {
     assert!(
         output.status.success(),
         "Binary failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "ecdsa-p384 should not emit warnings, got: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -274,12 +289,105 @@ fn test_key_alg_ecdsa_p384() {
 }
 
 #[test]
+fn test_key_alg_ecdsa_p521() {
+    let (temp_dir, output) = run_cert_generator(&["--key-alg", "ecdsa-p521"]);
+    assert!(
+        output.status.success(),
+        "Binary failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "ecdsa-p521 should not emit warnings, got: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    for key in ["ca-key.pem", "server-key.pem"] {
+        let key_text = get_key_text(&temp_dir.path().join(key));
+        assert!(
+            key_text.contains("secp521r1") || key_text.contains("P-521"),
+            "{key} should be a P-521 key, got: {key_text}"
+        );
+    }
+
+    let cert_text = get_cert_text(&temp_dir.path().join("server-cert.pem"));
+    assert!(
+        cert_text.contains("ecdsa-with-SHA512"),
+        "P-521 certificates should be signed with SHA-512, got: {cert_text}"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("ECDSA P-521"),
+        "Summary should report ECDSA P-521, got: {stdout}"
+    );
+
+    assert!(verify_cert_chain(
+        &temp_dir.path().join("ca-cert.pem"),
+        &temp_dir.path().join("server-cert.pem"),
+    ));
+}
+
+#[test]
+fn test_key_alg_ecdsa_p256_warns() {
+    let (temp_dir, output) = run_cert_generator(&["--key-alg", "ecdsa-p256"]);
+    assert!(
+        output.status.success(),
+        "Binary failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning:")
+            && stderr.contains("ecdsa-p256")
+            && stderr.contains("ecdsa-p384"),
+        "ecdsa-p256 should emit a non-fatal warning naming stronger alternatives, got: {stderr}"
+    );
+
+    for key in ["ca-key.pem", "server-key.pem"] {
+        let text = get_key_text(&temp_dir.path().join(key));
+        assert!(
+            text.contains("prime256v1") || text.contains("P-256"),
+            "{key} should be an ECDSA P-256 key, got: {text}"
+        );
+    }
+
+    assert!(verify_cert_chain(
+        &temp_dir.path().join("ca-cert.pem"),
+        &temp_dir.path().join("server-cert.pem"),
+    ));
+
+    // Warning is still emitted under --quiet (matching validity and SAN warnings)
+    let (_dir2, quiet_out) =
+        run_cert_generator(&["--key-alg", "ecdsa-p256", "--quiet"]);
+    assert!(quiet_out.status.success());
+    assert!(
+        quiet_out.stdout.is_empty(),
+        "--quiet should print nothing, got: {}",
+        String::from_utf8_lossy(&quiet_out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&quiet_out.stderr).contains("ecdsa-p256"),
+        "--quiet must not suppress key-algorithm warnings"
+    );
+}
+
+#[test]
 fn test_key_alg_ed25519() {
     let (temp_dir, output) = run_cert_generator(&["--key-alg", "ed25519"]);
     assert!(
         output.status.success(),
         "Binary failed: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning:")
+            && stderr.contains("ed25519")
+            && stderr.contains("ecdsa-p384"),
+        "ed25519 should emit a non-fatal warning naming stronger alternatives, got: {stderr}"
     );
 
     let key_text = get_key_text(&temp_dir.path().join("server-key.pem"));
@@ -301,6 +409,40 @@ fn test_key_alg_ed25519() {
         &temp_dir.path().join("server-cert.pem"),
         "localhost",
     ));
+
+    // Warning is still emitted under --quiet
+    let (_dir2, quiet_out) =
+        run_cert_generator(&["--key-alg", "ed25519", "--quiet"]);
+    assert!(quiet_out.status.success());
+    assert!(
+        quiet_out.stdout.is_empty(),
+        "--quiet should print nothing, got: {}",
+        String::from_utf8_lossy(&quiet_out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&quiet_out.stderr).contains("ed25519"),
+        "--quiet must not suppress key-algorithm warnings"
+    );
+}
+
+#[test]
+fn test_recommended_key_algs_emit_no_warning() {
+    for alg in [
+        "ecdsa-p384",
+        "ecdsa-p521",
+        "rsa",
+        "ml-dsa-44",
+        "ml-dsa-65",
+        "ml-dsa-87",
+    ] {
+        let (_dir, output) = run_cert_generator(&["--key-alg", alg]);
+        assert!(output.status.success(), "{alg} failed");
+        assert!(
+            output.stderr.is_empty(),
+            "{alg} should not emit warnings, got: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]
@@ -385,8 +527,9 @@ fn test_leaf_key_usage_ecdsa() {
 #[test]
 fn test_signature_algorithm_matches_key() {
     for (alg, expected) in [
-        ("ecdsa-p256", "ecdsa-with-SHA256"),
         ("ecdsa-p384", "ecdsa-with-SHA384"),
+        ("ecdsa-p521", "ecdsa-with-SHA512"),
+        ("ecdsa-p256", "ecdsa-with-SHA256"),
         ("ed25519", "ED25519"),
         ("rsa", "sha256WithRSAEncryption"),
     ] {
@@ -414,7 +557,7 @@ fn test_bad_key_alg_error_is_readable() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("ecdsa-p256"),
+        stderr.contains("ecdsa-p384") && stderr.contains("ecdsa-p521"),
         "Error should list the valid algorithms, got: {stderr}"
     );
 }

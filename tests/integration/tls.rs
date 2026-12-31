@@ -73,6 +73,23 @@ fn test_tls_handshake_hostname() {
 }
 
 #[test]
+fn test_tls_handshake_ecdsa_p521() {
+    if !s_server_available() {
+        eprintln!("skipping: this openssl build has no s_server");
+        return;
+    }
+
+    let (temp_dir, output) = run_cert_generator(&["--key-alg", "ecdsa-p521"]);
+    assert!(output.status.success());
+
+    let result = tls_handshake(temp_dir.path(), &["-verify_ip", "127.0.0.1"]);
+    assert!(
+        result.contains("Verify return code: 0 (ok)"),
+        "ECDSA P-521 certificate should complete a verified handshake, got: {result}"
+    );
+}
+
+#[test]
 fn test_tls_handshake_rsa() {
     if !s_server_available() {
         eprintln!("skipping: this openssl build has no s_server");
