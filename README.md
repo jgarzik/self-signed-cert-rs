@@ -8,18 +8,18 @@ for use in testing.
 
 ## Operation
 
-`self-signed-cert` generates the four (4) files needed to test a single
-client/server scenario:
-1. Root CA certificate
-2. Root CA private key
-3. Server certificate
-4. Server private key
+`self-signed-cert` generates the four files needed for a local TLS
+client/server setup, with zero configuration required (all CLI options are
+optional):
 
-Optionally, the server cert request (CSR) may also be generated.
+1. `server-cert.pem` and `server-key.pem` — configure your TLS server with
+   these.
+2. `ca-cert.pem` — give this to clients or a trust store so they trust the
+   server certificate.
+3. `ca-key.pem` — root CA private key; keep it private, or suppress it with
+   `--ca-key-out ""` if you will not sign more certificates.
 
-Many options exist to tweak certificate settings.  _All CLI options are
-optional_.  The program is designed to do the right thing by default, with
-zero configuration.
+Optionally, pass `--csr-out` to also emit a certificate signing request (CSR).
 
 ## Download
 
@@ -54,20 +54,6 @@ On other platforms, build from source:
 cargo install --locked --git https://github.com/jgarzik/self-signed-cert-rs
 ```
 
-## Requirements
-
-Building needs only a Rust toolchain (1.92 or newer) and a C compiler.
-Certificates are built with [rcgen](https://crates.io/crates/rcgen) on
-[aws-lc-rs](https://crates.io/crates/aws-lc-rs), which compiles its crypto
-core from source and links it statically: no system OpenSSL, CMake or NASM
-is involved, and the binary has no runtime library dependency beyond libc.
-
-The integration tests validate the output three independent ways: with
-[rustls-webpki](https://crates.io/crates/rustls-webpki) and a real
-[rustls](https://crates.io/crates/rustls) handshake in-process, and with the
-`openssl` command line tool.  Set `OPENSSL_BIN` if that is not on `PATH`
-under that name — macOS ships LibreSSL, which is not sufficient.
-
 ## Example invocation
 
 ```text
@@ -95,11 +81,17 @@ curl --cacert ca-cert.pem https://127.0.0.1:8443/
 
 ## Common tasks
 
-Cover extra names — IP addresses and DNS names are told apart automatically:
+Cover specific names — IP addresses and DNS names are told apart
+automatically.  Passing `--san` replaces the default `localhost`, `127.0.0.1`,
+and `::1` names, so include them if you still need them:
 
 ```sh
 self-signed-cert --san api.test --san 10.0.0.7 --san fd00::1
+self-signed-cert --san '*.app.localhost' --san localhost
 ```
+
+Quote wildcards so the shell does not expand `*`, and keep at least two labels
+after `*.` (browsers ignore single-label wildcards such as `*.localhost`).
 
 Pick a different key algorithm (`ecdsa-p384` is the default):
 
@@ -131,7 +123,8 @@ Bundle everything into one archive, and overwrite a previous run:
 self-signed-cert --out-zip certs.zip --force
 ```
 
-Suppress an output file by giving it an empty name:
+Suppress an output file by giving it an empty name (for example, omit
+`ca-key.pem` when you do not need to sign more certificates later):
 
 ```sh
 self-signed-cert --csr-out server-csr.pem --ca-key-out ""
@@ -151,24 +144,47 @@ same per-entry permissions; `--out-dir` then applies only to loose output.
 
 ## Trusting the CA locally
 
-The generated root CA is not trusted by anything until you say so.  To trust
-it system-wide for testing:
+The generated root CA is not trusted by anything until you configure a client
+or trust store to trust `ca-cert.pem`.
+
+For CLI tools and local services, prefer per-process trust so nothing needs
+`sudo` or system cleanup:
+
+```sh
+curl --cacert ca-cert.pem https://localhost:8443/
+NODE_EXTRA_CA_CERTS=./ca-cert.pem node app.js
+SSL_CERT_FILE=./ca-cert.pem python3 client.py       # also Go, OpenSSL, rustls
+REQUESTS_CA_BUNDLE=./ca-cert.pem python3 client.py  # Python requests
+```
+
+For browsers or system-wide testing, add `ca-cert.pem` to the OS trust store
+and remove it again when you are done:
 
 ```sh
 # Debian/Ubuntu
 sudo cp ca-cert.pem /usr/local/share/ca-certificates/self-signed-test.crt
 sudo update-ca-certificates
+# remove: sudo rm /usr/local/share/ca-certificates/self-signed-test.crt && sudo update-ca-certificates
 
 # Fedora/RHEL
-sudo cp ca-cert.pem /etc/pki/ca-trust/source/anchors/
+sudo cp ca-cert.pem /etc/pki/ca-trust/source/anchors/self-signed-test.crt
 sudo update-ca-trust
+# remove: sudo rm /etc/pki/ca-trust/source/anchors/self-signed-test.crt && sudo update-ca-trust
 
 # macOS
 sudo security add-trusted-cert -d -r trustRoot \
     -k /Library/Keychains/System.keychain ca-cert.pem
+# remove: sudo security delete-certificate -c "self-signed-cert local CA" /Library/Keychains/System.keychain
+
+# Windows (current user, no elevation required)
+certutil -user -addstore Root ca-cert.pem
+# remove: certutil -user -delstore Root "self-signed-cert local CA"
 ```
 
-Remove it again when you are done.
+Firefox maintains its own certificate store on Linux (and by default on some
+installs); import `ca-cert.pem` under *Settings → Privacy & Security →
+Certificates → Authorities* or enable `security.enterprise_roots.enabled` in
+`about:config`.
 
 By default the root is *name-constrained* to the server certificate's names
 (RFC 5280 4.2.1.10): its DNS names, with their subdomains, and its IP
@@ -244,6 +260,20 @@ deprecated DH groups, and pairing-based schemes.
   OpenSSL 3.5+, Go 1.27+, rustls with `aws-lc-rs`, and Chrome 150+ for
   private roots (not yet Safari or Firefox outside Nightly).  Public WebPKI
   is moving toward Merkle Tree Certificates rather than ML-DSA in X.509.
+
+## Building and testing from source
+
+Building needs only a Rust toolchain (1.92 or newer) and a C compiler.
+Certificates are built with [rcgen](https://crates.io/crates/rcgen) on
+[aws-lc-rs](https://crates.io/crates/aws-lc-rs), which compiles its crypto
+core from source and links it statically: no system OpenSSL, CMake or NASM
+is involved, and the binary has no runtime library dependency beyond libc.
+
+The integration tests validate the output three independent ways: with
+[rustls-webpki](https://crates.io/crates/rustls-webpki) and a real
+[rustls](https://crates.io/crates/rustls) handshake in-process, and with the
+`openssl` command line tool.  Set `OPENSSL_BIN` if that is not on `PATH`
+under that name — macOS ships LibreSSL, which is not sufficient.
 
 ## Command line interface
 
